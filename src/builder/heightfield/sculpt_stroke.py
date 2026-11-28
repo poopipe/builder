@@ -64,6 +64,9 @@ class SculptToolTarget:
     heightmap_id: HeightmapId
 
 
+WorldAabb = tuple[float, float, float, float]
+
+
 @dataclass
 class SculptStrokeState:
     """active LMB sculpt stroke"""
@@ -73,6 +76,32 @@ class SculptStrokeState:
     heightmap_id: HeightmapId
     flatten_target: float | None
     target_type: SculptTargetType
+    dirty_world_aabb: WorldAabb | None = None
+
+
+def brush_stamp_world_aabb(
+    heightfield: Heightfield, u: float, v: float, radius_metres: float
+) -> WorldAabb:
+    """heightfield-local xz aabb covering a brush disk"""
+    layout = heightfield_layout(heightfield)
+    cx: float = (u - 0.5) * layout.size_x
+    cz: float = (v - 0.5) * layout.size_z
+    radius: float = max(float(radius_metres), 0.0)
+    return (cx - radius, cx + radius, cz - radius, cz + radius)
+
+
+def union_stroke_dirty(
+    current: WorldAabb | None, added: WorldAabb
+) -> WorldAabb:
+    """expand stroke dirty aabb by one brush footprint"""
+    if current is None:
+        return added
+    return (
+        min(current[0], added[0]),
+        max(current[1], added[1]),
+        min(current[2], added[2]),
+        max(current[3], added[3]),
+    )
 
 
 def selected_sculpt_tool_target(
@@ -220,6 +249,10 @@ def apply_sculpt_stamp(
     cache_dir: Path | None = None,
 ) -> Heightfield | None:
     """stamp the active brush at field uv; sculpt may return an updated recipe"""
+    stroke.dirty_world_aabb = union_stroke_dirty(
+        stroke.dirty_world_aabb,
+        brush_stamp_world_aabb(heightfield, u, v, radius_metres),
+    )
     radius_u: float
     radius_v: float
     radius_u, radius_v = world_radius_to_uv(heightfield, radius_metres)

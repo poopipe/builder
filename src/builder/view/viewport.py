@@ -286,6 +286,8 @@ class Viewport:
         self,
         heightmap_catalog: HeightmapCatalog,
         node_ids: list[str],
+        *,
+        road_parts: RoadPartsCatalog | None = None,
     ) -> None:
         """regen vector layers with prior∪current dirty, then clear prior"""
         prior = self.vector_edit_prior_dirty
@@ -297,6 +299,7 @@ class Viewport:
             prior_dirty_aabb=prior,
             defer_gpu=True,
             heightfield_gpu=self.heightfield_gpu,
+            road_parts=road_parts,
         )
 
     def apply_orbit(self) -> None:
@@ -668,15 +671,21 @@ class Viewport:
                         heightmap_catalog=heightmap_catalog,
                     )
                     self.finish_vector_edit_dirty(
-                        heightmap_catalog, dragged
+                        heightmap_catalog,
+                        dragged,
+                        road_parts=road_parts,
                     )
                 elif radius_shape_ids:
                     self.finish_vector_edit_dirty(
-                        heightmap_catalog, radius_shape_ids
+                        heightmap_catalog,
+                        radius_shape_ids,
+                        road_parts=road_parts,
                     )
                 elif road_point_ids:
                     self.finish_vector_edit_dirty(
-                        heightmap_catalog, road_point_ids
+                        heightmap_catalog,
+                        road_point_ids,
+                        road_parts=road_parts,
                     )
                 elif road_axis is not None:
                     self.commit_road_vertex_move(
@@ -712,7 +721,9 @@ class Viewport:
                 ]
                 self.circle_radius_drag = None
                 self.finish_vector_edit_dirty(
-                    heightmap_catalog, release_radius_ids
+                    heightmap_catalog,
+                    release_radius_ids,
+                    road_parts=road_parts,
                 )
             return
 
@@ -729,7 +740,9 @@ class Viewport:
                 ]
                 self.road_height_drag = None
                 self.finish_vector_edit_dirty(
-                    heightmap_catalog, release_road_ids
+                    heightmap_catalog,
+                    release_road_ids,
+                    road_parts=road_parts,
                 )
             return
 
@@ -908,7 +921,11 @@ class Viewport:
                     dragged,
                     heightmap_catalog=heightmap_catalog,
                 )
-                self.finish_vector_edit_dirty(heightmap_catalog, dragged)
+                self.finish_vector_edit_dirty(
+                    heightmap_catalog,
+                    dragged,
+                    road_parts=road_parts,
+                )
             return
 
         if not block_left_click and (

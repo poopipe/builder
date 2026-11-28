@@ -131,6 +131,7 @@ from builder.ui.modifiers_panel import (
     sync_modifiers_focus,
     update_modifiers_panel,
 )
+from builder.heightfield.dependent_restamp import restamp_absolute_layers_above
 from builder.heightfield.heightfield_types import Heightfield
 from builder.heightfield.sculpt_stroke import (
     FieldUvHit,
@@ -970,8 +971,29 @@ class Application:
                             ]
                         )
             if is_mouse_button_released(MouseButton.MOUSE_BUTTON_LEFT):
+                if self.sculpt_stroke is not None:
+                    restamp_absolute_layers_above(
+                        self.application.heightmap_catalog,
+                        self.scene.nodes.nodes,
+                        self.sculpt_stroke.group_id,
+                        self.sculpt_stroke.layer_index,
+                        self.sculpt_stroke.dirty_world_aabb,
+                        road_parts=self.application.road_parts,
+                        defer_gpu=True,
+                        heightfield_gpu=self.scene.heightfield_gpu,
+                    )
                 self.sculpt_stroke = None
         elif self.sculpt_stroke is not None:
+            restamp_absolute_layers_above(
+                self.application.heightmap_catalog,
+                self.scene.nodes.nodes,
+                self.sculpt_stroke.group_id,
+                self.sculpt_stroke.layer_index,
+                self.sculpt_stroke.dirty_world_aabb,
+                road_parts=self.application.road_parts,
+                defer_gpu=True,
+                heightfield_gpu=self.scene.heightfield_gpu,
+            )
             self.sculpt_stroke = None
         self.scene.handle_input(
             layout.viewport,

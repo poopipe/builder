@@ -178,10 +178,20 @@ def set_heightfield(
     heightfield: Heightfield,
     *,
     road_parts: RoadPartsCatalog | None = None,
+    restamp_vectors: bool = True,
 ) -> None:
-    """replace the heightfield recipe and refresh residency"""
+    """replace the heightfield recipe and refresh residency
+
+    restamp_vectors false: recipe/composite only (eg. layer enabled toggle)
+    """
     scene: Scene = host.nodes
     group: Node = scene.nodes[group_id]
     normalized: Heightfield = normalize_heightfield(heightfield)
     scene.add_nodes([replace(group, heightfield=normalized, generator=None)])
-    regenerate_heightfield(host, catalog, group_id, road_parts=road_parts)
+    regenerate_heightfield(
+        host,
+        catalog,
+        group_id,
+        road_parts=road_parts,
+        restamp_vectors=restamp_vectors,
+    )

@@ -1304,6 +1304,7 @@ def regenerate_vectors_touching(
     prior_dirty_aabb: WorldAabb | None = None,
     defer_gpu: bool = True,
     heightfield_gpu: object | None = None,
+    road_parts: RoadPartsCatalog | None = None,
 ) -> None:
     """re-rasterize vector layers affected by edited nodes
 
@@ -1311,6 +1312,11 @@ def regenerate_vectors_touching(
     defer_gpu: postpone paint revision bump until the next draw flush
     heightfield_gpu: when set, vector sculpt stamps on the gpu
     """
+    from builder.heightfield.dependent_restamp import (
+        edit_layer_index_for_source_node,
+        restamp_absolute_layers_above,
+    )
+
     touched_layers: set[str] = set()
     node_id: str
     for node_id in node_ids:
@@ -1323,6 +1329,8 @@ def regenerate_vectors_touching(
     dirty: WorldAabb | None = union_aabb(prior_dirty_aabb, current_dirty)
     local_shapes: set[str] = local_edit_shape_ids(nodes, node_ids)
     local_points: set[str] = local_edit_point_ids(nodes, node_ids)
+    # hf_id -> lowest changed edit-layer index among touched vector layers
+    changed_by_hf: dict[str, int] = {}
     layer_id_touched: str
     for layer_id_touched in touched_layers:
         hf_id: str | None = find_heightfield_group_for_descendant(
@@ -1338,6 +1346,29 @@ def regenerate_vectors_touching(
             dirty_world_aabb=dirty,
             local_shape_ids=local_shapes,
             local_point_ids=local_points,
+            defer_gpu=defer_gpu,
+            heightfield_gpu=heightfield_gpu,
+        )
+        group: Node | None = nodes.get(hf_id)
+        if group is None or group.heightfield is None:
+            continue
+        changed_index: int | None = edit_layer_index_for_source_node(
+            group.heightfield, layer_id_touched
+        )
+        if changed_index is None:
+            continue
+        prior_index: int | None = changed_by_hf.get(hf_id)
+        if prior_index is None or changed_index < prior_index:
+            changed_by_hf[hf_id] = changed_index
+    hf_id_restamp: str
+    for hf_id_restamp, changed_layer_index in changed_by_hf.items():
+        restamp_absolute_layers_above(
+            catalog,
+            nodes,
+            hf_id_restamp,
+            changed_layer_index,
+            dirty,
+            road_parts=road_parts,
             defer_gpu=defer_gpu,
             heightfield_gpu=heightfield_gpu,
         )

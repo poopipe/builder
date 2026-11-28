@@ -649,8 +649,10 @@ def set_heightfield_edit_layers(
     heightfield: Heightfield,
     edit_layers: tuple[HeightEditLayer, ...],
     journal: SessionJournal | None = None,
+    *,
+    restamp: bool = True,
 ) -> None:
-    """replace heightfield edit layers and regenerate; surface layout errors"""
+    """replace heightfield edit layers; restamp false skips vector/road rebake"""
     if journal is not None:
         journal.record(
             "heightfield_edit_layers",
@@ -663,6 +665,7 @@ def set_heightfield_edit_layers(
             catalog,
             group_id,
             replace(heightfield, edit_layers=edit_layers),
+            restamp_vectors=restamp,
         )
     except ValueError as exc:
         log_exception("heightfield layer edit failed", exc)

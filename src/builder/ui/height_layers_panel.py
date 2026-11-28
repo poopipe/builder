@@ -1319,12 +1319,22 @@ def update_height_layers_panel(
         replace_layers(tuple(layers))
 
     def toggle_enabled() -> None:
+        # enabled is compose-only; keep baked layer textures cached
         ui.clear_focus()
         layers = list(heightfield.edit_layers)
         layers[selected_index] = replace(
             layers[selected_index], enabled=not layers[selected_index].enabled
         )
-        replace_layers(tuple(layers))
+        set_heightfield_edit_layers(
+            host,
+            catalog,
+            ui,
+            group_id,
+            heightfield,
+            tuple(layers),
+            journal=journal,
+            restamp=False,
+        )
 
     def move_selected(delta: int) -> None:
         ui.clear_focus()
