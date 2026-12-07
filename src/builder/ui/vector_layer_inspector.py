@@ -14,10 +14,8 @@ from pyray import (
 from builder.heightfield.gpu.heightfield_gpu import HeightfieldGpuState
 from builder.heightfield.heightmap_catalog import HeightmapCatalog
 from builder.heightfield.vector.coords import vector_layer_is_road
-from builder.heightfield.vector.edit import add_vector_shape
 from builder.heightfield.vector.rasterize import (
     find_heightfield_group_for_descendant,
-    regenerate_vectors_touching,
 )
 from builder.heightfield.vector.registry import vector_shape_specs
 from builder.heightfield.vector.vector_types import VectorShapeSpec
@@ -32,7 +30,7 @@ from builder.ui.theme import (
     ui_font_size,
     ui_pad,
 )
-from builder.ui.ui_state import UiState
+from builder.ui.ui_state import UiState, VectorShapePlacePending
 from builder.ui.widgets import Button, draw_button, update_buttons
 
 
@@ -56,6 +54,8 @@ def update_vector_layer_inspector(
     heightfield_gpu: HeightfieldGpuState | None = None,
 ) -> list[Button]:
     """layout/input: one add button per registered shape kind"""
+    _ = catalog
+    _ = heightfield_gpu
     if layer_node.vector_layer is None:
         return []
     buttons: list[Button] = []
@@ -76,31 +76,24 @@ def update_vector_layer_inspector(
     spec: VectorShapeSpec
     for spec in vector_shape_specs:
 
-        def add_shape(
+        def begin_place(
             kind: str = spec.kind,
             label: str = spec.label,
             as_road: bool = road_layer,
         ) -> None:
             ui.clear_focus()
-            new_nodes: list[Node] = add_vector_shape(
-                layer_id, kind, road=as_road
+            ui.vector_shape_place = VectorShapePlacePending(
+                layer_id=layer_id,
+                kind=kind,
+                road=as_road,
+                label=label,
             )
-            scene.add_nodes(new_nodes)
-            shape_id: str = new_nodes[0].id
-            regenerate_vectors_touching(
-                catalog,
-                scene.nodes,
-                [shape_id],
-                defer_gpu=False,
-                heightfield_gpu=heightfield_gpu,
-            )
-            scene.set_selection([shape_id])
-            ui.status = f"Added {label}"
+            ui.status = f"Click work plane to place {label}"
 
         buttons.append(
             Button(
                 label=f"+ {spec.label}",
-                on_click=add_shape,
+                on_click=begin_place,
                 rect=Rectangle(x, y, inner_w, row_h),
             )
         )

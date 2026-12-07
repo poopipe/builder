@@ -70,6 +70,28 @@ def north_first_rows(buffer: HeightmapBuffer) -> list[float]:
     return flipped
 
 
+def divides_metres(size_m: float, layer_m: float) -> bool:
+    """true when layer_m tiles size_m an integer number of times"""
+    if layer_m <= 0.0 or size_m <= 0.0:
+        return False
+    tiles: float = size_m / layer_m
+    return abs(tiles - round(tiles)) < 1e-6
+
+
+def suggested_texture_layer_size_m(size_x: float, size_z: float) -> int | None:
+    """dayz-friendly texture layer size that divides both world extents
+
+    prefers 40 m (common mapframe default), then other clean divisors
+    """
+    preferred: tuple[int, ...] = (40, 32, 30, 60, 20, 16, 10, 8, 5, 4, 2, 1)
+    candidate: int
+    for candidate in preferred:
+        layer: float = float(candidate)
+        if divides_metres(size_x, layer) and divides_metres(size_z, layer):
+            return candidate
+    return None
+
+
 def write_height_export_meta(
     path: Path,
     *,
@@ -85,6 +107,18 @@ def write_height_export_meta(
 ) -> None:
     """write {stem}_meta.json beside an exported height file"""
     meta_path: Path = path.parent / f"{path.stem}_meta.json"
+    texture_layer_m: int | None = suggested_texture_layer_size_m(size_x, size_z)
+    mapframe: dict[str, object] = {
+        "terrain_grid_x": width,
+        "terrain_grid_z": height,
+        "cell_size_m": cell_size_m,
+        "terrain_size_m_x": size_x,
+        "terrain_size_m_z": size_z,
+        "left_bottom_x": origin_x,
+        "left_bottom_y": origin_z,
+    }
+    if texture_layer_m is not None:
+        mapframe["texture_layer_size_m"] = texture_layer_m
     payload: dict[str, object] = {
         "grid": {
             "width": width,
@@ -100,6 +134,13 @@ def write_height_export_meta(
             "png_asc_origin": (
                 "row 0 = north (max z), column 0 = west "
                 f"(x = {origin_x}, z = {origin_z})"
+            ),
+        },
+        "terrain_builder": {
+            "mapframe": mapframe,
+            "notes": (
+                "left_bottom_x/y are ASC xllcorner/yllcorner (SW). "
+                "texture_layer_size_m must divide terrain size; 40 is preferred."
             ),
         },
     }

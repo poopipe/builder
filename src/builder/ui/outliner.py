@@ -19,13 +19,21 @@ from pyray import (
     get_mouse_position,
     get_mouse_wheel_move,
     get_time,
+    is_mouse_button_down,
     is_mouse_button_pressed,
+    is_mouse_button_released,
     measure_text_ex,
 )
 
 from builder.generators.registry import get_spec
+from builder.heightfield.heightmap_catalog import HeightmapCatalog
+from builder.heightfield.vector.rasterize import (
+    find_vector_layer_ancestor,
+    regenerate_vector_layer_full,
+)
 from builder.heightfield.vector.registry import get_vector_shape_spec
 from builder.meshes.mesh_catalog import MeshAsset, MeshCatalog
+from builder.scene.order import sibling_ids
 from builder.scene.scene import Scene
 from builder.scene.scene_types import Node, NodeRole
 from builder.ui.color_palette import palette_color
@@ -61,6 +69,7 @@ outliner_caret_width: float = 16.0
 outliner_swatch_size: float = 12.0
 outliner_visibility_width: float = 16.0
 outliner_chrome_gap: float = 4.0
+outliner_drag_threshold: float = 4.0
 _empty_swatch: Color = Color(55, 58, 64, 255)
 
 
@@ -82,6 +91,25 @@ class OutlinerRow:
     visible: bool
     color_index: int | None
     is_hovered: bool = False
+    insert_before: bool = False
+    insert_after: bool = False
+
+
+def clear_outliner_drag(ui: UiState) -> None:
+    """reset vector-shape drag-reorder session state"""
+    ui.outliner_drag_id = None
+    ui.outliner_drag_moved = False
+    ui.outliner_drag_press_y = 0.0
+    ui.outliner_drop_before_id = None
+    ui.outliner_drop_valid = False
+
+
+def vector_shape_reorderable(nodes: dict[str, Node], node: Node) -> bool:
+    """true when node is a shape child of a vector layer"""
+    if node.vector_shape is None:
+        return False
+    layer_id: str | None = find_vector_layer_ancestor(nodes, node.id)
+    return layer_id is not None and node.parent_id == layer_id
 
 
 def group_display_name(node: Node) -> str:
@@ -224,6 +252,20 @@ def toggle_collapsed(ui: UiState, node_id: str) -> None:
         ui.outliner_collapsed.add(node_id)
 
 
+def default_collapse_vector_shapes(
+    nodes: dict[str, Node], ui: UiState
+) -> None:
+    """collapse newly seen vector shapes once per session"""
+    node: Node
+    for node in nodes.values():
+        if node.vector_shape is None:
+            continue
+        if node.id in ui.outliner_defaulted:
+            continue
+        ui.outliner_defaulted.add(node.id)
+        ui.outliner_collapsed.add(node.id)
+
+
 def click_row(scene: Scene, ui: UiState, node: Node) -> None:
     """select or rename a group, detecting a double-click on the same row"""
     now: float = get_time()
@@ -291,9 +333,13 @@ def update_outliner(
     on_group: Callable[[], None],
     on_parent: Callable[[], None],
     on_unparent: Callable[[], None],
+    *,
+    heightmap_catalog: HeightmapCatalog | None = None,
+    heightfield_gpu: object | None = None,
 ) -> tuple[list[OutlinerRow], list[Button]]:
     """lay out the header buttons and group rows; handle scroll, clicks, rename"""
     handle_outliner_typing(scene, ui)
+    default_collapse_vector_shapes(scene.nodes, ui)
 
     inner_w: float = area.width - ui_pad * 2.0
     title_h: float = float(ui_font_size + ui_pad)
@@ -349,6 +395,8 @@ def update_outliner(
 
     parent_target: str | None = scene.first_selected()
     clicked: bool = is_mouse_button_pressed(MouseButton.MOUSE_BUTTON_LEFT)
+    left_down: bool = is_mouse_button_down(MouseButton.MOUSE_BUTTON_LEFT)
+    left_released: bool = is_mouse_button_released(MouseButton.MOUSE_BUTTON_LEFT)
     chrome_w: float = (
         outliner_swatch_size
         + outliner_chrome_gap
@@ -420,9 +468,115 @@ def update_outliner(
                 toggle_node_visible(scene, node)
             elif has_children and is_point_in_rect(mouse.x, mouse.y, caret_rect):
                 toggle_collapsed(ui, node.id)
+            elif vector_shape_reorderable(scene.nodes, node):
+                ui.outliner_drag_id = node.id
+                ui.outliner_drag_moved = False
+                ui.outliner_drag_press_y = float(mouse.y)
+                ui.outliner_drop_before_id = None
+                ui.outliner_drop_valid = False
             else:
                 click_row(scene, ui, node)
         rows.append(row)
+
+    if ui.outliner_drag_id is not None:
+        drag_node: Node | None = scene.nodes.get(ui.outliner_drag_id)
+        if drag_node is None or not vector_shape_reorderable(
+            scene.nodes, drag_node
+        ):
+            clear_outliner_drag(ui)
+        elif left_down:
+            if (
+                abs(float(mouse.y) - ui.outliner_drag_press_y)
+                >= outliner_drag_threshold
+            ):
+                ui.outliner_drag_moved = True
+            if ui.outliner_drag_moved:
+                ui.outliner_drop_valid = False
+                ui.outliner_drop_before_id = None
+                drag_parent: str | None = drag_node.parent_id
+                siblings: list[str] = sibling_ids(scene.nodes, drag_parent)
+                hover_row: OutlinerRow
+                for hover_row in rows:
+                    if not hover_row.is_hovered:
+                        continue
+                    if hover_row.node_id == ui.outliner_drag_id:
+                        break
+                    hover_node: Node | None = scene.nodes.get(
+                        hover_row.node_id
+                    )
+                    if (
+                        hover_node is None
+                        or hover_node.vector_shape is None
+                        or hover_node.parent_id != drag_parent
+                    ):
+                        break
+                    mid_y: float = (
+                        hover_row.rect.y + hover_row.rect.height * 0.5
+                    )
+                    before_id: str | None
+                    if float(mouse.y) < mid_y:
+                        before_id = hover_row.node_id
+                    else:
+                        hover_index: int = siblings.index(hover_row.node_id)
+                        if hover_index + 1 < len(siblings):
+                            before_id = siblings[hover_index + 1]
+                        else:
+                            before_id = None
+                    if before_id == ui.outliner_drag_id:
+                        break
+                    ui.outliner_drop_before_id = before_id
+                    ui.outliner_drop_valid = True
+                    break
+        if left_released and ui.outliner_drag_id is not None:
+            drag_id: str = ui.outliner_drag_id
+            moved: bool = ui.outliner_drag_moved
+            drop_valid: bool = ui.outliner_drop_valid
+            drop_before: str | None = ui.outliner_drop_before_id
+            clear_outliner_drag(ui)
+            if moved and drop_valid:
+                if scene.move_sibling_before(drag_id, drop_before):
+                    layer_id: str | None = find_vector_layer_ancestor(
+                        scene.nodes, drag_id
+                    )
+                    if (
+                        layer_id is not None
+                        and heightmap_catalog is not None
+                    ):
+                        regenerate_vector_layer_full(
+                            heightmap_catalog,
+                            scene.nodes,
+                            layer_id,
+                            defer_gpu=False,
+                            heightfield_gpu=heightfield_gpu,
+                        )
+                    ui.status = "Reordered shape"
+            elif not moved:
+                released_node: Node | None = scene.nodes.get(drag_id)
+                if released_node is not None:
+                    click_row(scene, ui, released_node)
+
+    # paint insert markers on sibling rows for the active drop target
+    if (
+        ui.outliner_drag_id is not None
+        and ui.outliner_drag_moved
+        and ui.outliner_drop_valid
+    ):
+        drag_live: Node | None = scene.nodes.get(ui.outliner_drag_id)
+        last_sibling_id: str | None = None
+        if drag_live is not None:
+            sibs: list[str] = sibling_ids(scene.nodes, drag_live.parent_id)
+            if sibs:
+                last_sibling_id = sibs[-1]
+        row_mark: OutlinerRow
+        for row_mark in rows:
+            if ui.outliner_drop_before_id is not None:
+                if row_mark.node_id == ui.outliner_drop_before_id:
+                    row_mark.insert_before = True
+            elif (
+                last_sibling_id is not None
+                and row_mark.node_id == last_sibling_id
+            ):
+                row_mark.insert_after = True
 
     return rows, buttons
 
@@ -472,6 +626,21 @@ def draw_outliner_row(font: Font, ui: UiState, row: OutlinerRow) -> None:
         draw_rectangle_rec(row.rect, ui_color_button_hover)
     if row.is_parent_target:
         draw_rectangle_lines_ex(row.rect, 2.0, ui_color_input_focus)
+    if row.insert_before:
+        draw_rectangle_rec(
+            Rectangle(row.rect.x, row.rect.y, row.rect.width, 2.0),
+            ui_color_input_focus,
+        )
+    if row.insert_after:
+        draw_rectangle_rec(
+            Rectangle(
+                row.rect.x,
+                row.rect.y + row.rect.height - 2.0,
+                row.rect.width,
+                2.0,
+            ),
+            ui_color_input_focus,
+        )
 
     swatch: Color | None = palette_color(row.color_index)
     draw_rectangle_rec(

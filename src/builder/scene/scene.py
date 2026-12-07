@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
+from builder.scene.order import move_sibling_before as order_move_sibling_before
+from builder.scene.order import reorder_sibling as order_reorder_sibling
 from builder.scene.scene_types import MeshId, Node
 from builder.session_journal import SessionJournal
 
@@ -166,3 +168,37 @@ class Scene:
     def first_selected(self) -> str | None:
         """return the id that parenting treats as the target, or none"""
         return self.selected_ids[0] if self.selected_ids else None
+
+    def reorder_sibling(self, node_id: str, delta: int) -> bool:
+        """swap node with a sibling; false when no-op"""
+        rebuilt: dict[str, Node] | None = order_reorder_sibling(
+            self.nodes, node_id, delta
+        )
+        if rebuilt is None:
+            return False
+        self.nodes = rebuilt
+        self.mark_structure_changed()
+        if self.journal is not None:
+            self.journal.record(
+                "reorder_sibling", node_id=node_id, delta=int(delta)
+            )
+        return True
+
+    def move_sibling_before(
+        self, node_id: str, before_id: str | None
+    ) -> bool:
+        """move node among siblings before before_id (none = end); false when no-op"""
+        rebuilt: dict[str, Node] | None = order_move_sibling_before(
+            self.nodes, node_id, before_id
+        )
+        if rebuilt is None:
+            return False
+        self.nodes = rebuilt
+        self.mark_structure_changed()
+        if self.journal is not None:
+            self.journal.record(
+                "move_sibling_before",
+                node_id=node_id,
+                before_id=before_id,
+            )
+        return True

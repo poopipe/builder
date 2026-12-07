@@ -2,25 +2,39 @@
 
 from __future__ import annotations
 
-from builder.heightfield.vector.overlay_scale import point_cube_size_for_line_radius
+from pyray import Camera3D, Matrix
 
-# base edge length in metres; pick floor is half of this
-vertex_cube_base_size: float = 2.5
-vertex_pick_half_extent: float = vertex_cube_base_size * 0.5
+from builder.heightfield.vector.overlay_scale import cube_size_at_hf_local
 
 
-def vertex_cube_draw_size(line_radius: float) -> float:
-    """cube edge length: at least the base, larger when the camera is far"""
-    return max(
-        vertex_cube_base_size,
-        point_cube_size_for_line_radius(line_radius),
+def vertex_cube_draw_size_at(
+    camera: Camera3D,
+    hf_world: Matrix,
+    local_x: float,
+    plane_y: float,
+    local_z: float,
+    viewport_height_px: float,
+) -> float:
+    """cube edge: 4× stroke width on screen at this vertex"""
+    return cube_size_at_hf_local(
+        camera, hf_world, local_x, plane_y, local_z, viewport_height_px
     )
 
 
-def vertex_pick_radius(line_radius: float) -> float:
-    """xz pick radius matching the drawn cube and segment hit padding"""
-    return max(
-        vertex_pick_half_extent,
-        point_cube_size_for_line_radius(line_radius),
-        max(line_radius * 3.0, 1.0),
+def vertex_pick_radius_at(
+    camera: Camera3D,
+    hf_world: Matrix,
+    local_x: float,
+    plane_y: float,
+    local_z: float,
+    viewport_height_px: float,
+) -> float:
+    """xz pick radius matching half the drawn cube edge"""
+    return 0.5 * vertex_cube_draw_size_at(
+        camera,
+        hf_world,
+        local_x,
+        plane_y,
+        local_z,
+        viewport_height_px,
     )

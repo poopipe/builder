@@ -48,6 +48,7 @@ from builder.scene.selection import subtree_ids
 from builder.session_journal import SessionJournal, log_exception
 from builder.ui.file_browser import (
     FileBrowserPurpose,
+    make_heightfield_fbx_export_browser,
     make_heightmap_browser,
     make_heightmap_export_browser,
     remembered_browser_directory,
@@ -708,6 +709,20 @@ def update_height_layers_panel(
         )
         ui.status = "Export composited height (.png)…"
 
+    def export_fbx() -> None:
+        ui.clear_focus()
+        ui.heightfield_layer_target = group_id
+        ui.heightfield_layer_replace_index = None
+        ui.file_browser = make_heightfield_fbx_export_browser(
+            remembered_browser_directory(
+                ui.browser_directories,
+                FileBrowserPurpose.export_heightfield_fbx,
+                None,
+            ),
+            "height.fbx",
+        )
+        ui.status = "Export heightfield tiles (.fbx)…"
+
     buttons.append(
         Button(
             label="Export .asc…",
@@ -720,6 +735,14 @@ def update_height_layers_panel(
         Button(
             label="Export .png…",
             on_click=export_png,
+            rect=Rectangle(x, y, inner_w, row_h),
+        )
+    )
+    y += row_h + ui_button_gap
+    buttons.append(
+        Button(
+            label="Export .fbx…",
+            on_click=export_fbx,
             rect=Rectangle(x, y, inner_w, row_h),
         )
     )

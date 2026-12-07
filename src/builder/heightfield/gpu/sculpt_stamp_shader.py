@@ -54,16 +54,17 @@ uniform vec4 circleParams;
 
 float softBand(float signedDist, float radius)
 {
+    // 1 inside/on edge; full-radius falloff only outside
     if (radius <= 1e-8) {
         return signedDist <= 0.0 ? 1.0 : 0.0;
     }
-    if (signedDist <= -radius) {
+    if (signedDist <= 0.0) {
         return 1.0;
     }
     if (signedDist >= radius) {
         return 0.0;
     }
-    float t = 0.5 - 0.5 * (signedDist / radius);
+    float t = 1.0 - signedDist / radius;
     return t * t * (3.0 - 2.0 * t);
 }
 

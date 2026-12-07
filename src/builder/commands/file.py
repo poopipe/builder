@@ -7,6 +7,7 @@ from pathlib import Path
 from builder.commands.command_context import CommandContext
 from builder.commands.commands_types import Command
 from builder.heightfield.asc_height_decode import AscImportHints, asc_import_hints
+from builder.heightfield.fbx_export import export_heightfield_fbx
 from builder.heightfield.height_export import export_composited_height
 from builder.heightfield.heightfield_types import (
     CatalogHeightSource,
@@ -365,6 +366,40 @@ def apply_export_heightmap_path(context: CommandContext, path: Path) -> None:
     context.ui.status = (
         f"Exported heightmap {export_path.name} "
         f"({buffer.width}x{buffer.height})"
+    )
+
+
+def apply_export_heightfield_fbx_path(context: CommandContext, path: Path) -> None:
+    """write heightfield tile meshes to a binary .fbx"""
+    group_id: str | None = context.ui.heightfield_layer_target
+    context.ui.heightfield_layer_target = None
+    context.ui.heightfield_layer_replace_index = None
+    context.application.journal.record(
+        "export_heightfield_fbx", path=path, group_id=group_id
+    )
+    if group_id is None:
+        context.ui.status = "No heightfield selected for export"
+        return
+    group: Node | None = context.scene.nodes.nodes.get(group_id)
+    if group is None or group.heightfield is None:
+        context.ui.status = "Heightfield no longer available"
+        return
+    export_path: Path = path.resolve()
+    try:
+        mesh_count: int = export_heightfield_fbx(
+            context.application.heightmap_catalog,
+            group.heightfield,
+            export_path,
+        )
+    except (OSError, RuntimeError, ValueError, FileNotFoundError) as exc:
+        log_exception("export heightfield fbx failed", exc)
+        context.ui.status = f"Export failed: {exc}"
+        return
+    context.ui.browser_directories[FileBrowserPurpose.export_heightfield_fbx] = (
+        export_path.parent
+    )
+    context.ui.status = (
+        f"Exported heightfield FBX {export_path.name} ({mesh_count} tiles)"
     )
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from pyray import Matrix, Vector3, matrix_identity
+from pyray import Camera3D, CameraProjection, Matrix, Vector3, matrix_identity
 
 from builder.heightfield.road_sections.road_sections_types import (
     RoadEndpointRef,
@@ -18,11 +18,10 @@ from builder.heightfield.road_sections.vertex_gizmo import (
     world_delta_to_hf_xz,
 )
 from builder.heightfield.road_sections.vertex_handle import (
-    vertex_cube_base_size,
-    vertex_cube_draw_size,
-    vertex_pick_half_extent,
-    vertex_pick_radius,
+    vertex_cube_draw_size_at,
+    vertex_pick_radius_at,
 )
+from builder.heightfield.vector.overlay_scale import cube_size_at_hf_local
 
 
 def _group(*polylines: RoadPolyline) -> RoadUsageGroupRecipe:
@@ -33,18 +32,35 @@ def _group(*polylines: RoadPolyline) -> RoadUsageGroupRecipe:
     )
 
 
+def _camera() -> Camera3D:
+    camera: Camera3D = Camera3D()
+    camera.position = Vector3(0.0, 100.0, 0.0)
+    camera.target = Vector3(0.0, 0.0, 0.0)
+    camera.up = Vector3(0.0, 0.0, 1.0)
+    camera.fovy = 60.0
+    camera.projection = CameraProjection.CAMERA_PERSPECTIVE
+    return camera
+
+
 class TestVertexHandleSize(unittest.TestCase):
-    def test_pick_floor_matches_half_cube(self) -> None:
-        self.assertAlmostEqual(
-            vertex_pick_half_extent, vertex_cube_base_size * 0.5
+    def test_matches_vector_cube_screen_size(self) -> None:
+        camera: Camera3D = _camera()
+        hf_world: Matrix = matrix_identity()
+        viewport_height: float = 1440.0
+        x: float = 10.0
+        y: float = 0.0
+        z: float = -5.0
+        draw: float = vertex_cube_draw_size_at(
+            camera, hf_world, x, y, z, viewport_height
         )
-
-    def test_draw_size_at_least_base(self) -> None:
-        self.assertAlmostEqual(vertex_cube_draw_size(0.0), vertex_cube_base_size)
-        self.assertGreater(vertex_cube_draw_size(2.0), vertex_cube_base_size)
-
-    def test_pick_radius_at_least_half_extent(self) -> None:
-        self.assertGreaterEqual(vertex_pick_radius(0.0), vertex_pick_half_extent)
+        pick: float = vertex_pick_radius_at(
+            camera, hf_world, x, y, z, viewport_height
+        )
+        expected: float = cube_size_at_hf_local(
+            camera, hf_world, x, y, z, viewport_height
+        )
+        self.assertAlmostEqual(draw, expected)
+        self.assertAlmostEqual(pick, expected * 0.5)
 
 
 class TestSelectionCentroid(unittest.TestCase):

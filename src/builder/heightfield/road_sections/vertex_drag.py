@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from math import hypot
 
-from pyray import Camera3D, Matrix, Ray, vector3_distance
+from pyray import Camera3D, Matrix, Ray
 
 from builder.heightfield.road_sections.edit import (
     set_polyline_vertex_xz,
@@ -17,7 +17,6 @@ from builder.heightfield.road_sections.overlay import (
     find_road_sections_layer_ancestor,
     road_sections_plane_y,
 )
-from builder.heightfield.road_sections.pick import nearest_vertex_ref
 from builder.heightfield.road_sections.road_sections_types import (
     RoadEndpointRef,
     RoadPolyline,
@@ -25,11 +24,7 @@ from builder.heightfield.road_sections.road_sections_types import (
     polyline_by_id,
 )
 from builder.heightfield.vector.circle_handle import ray_hit_hf_plane_xz
-from builder.heightfield.road_sections.vertex_handle import vertex_pick_radius
-from builder.heightfield.vector.overlay_scale import (
-    overlay_line_pixels,
-    overlay_radius_for_camera,
-)
+from builder.heightfield.road_sections.vertex_handle import vertex_pick_radius_at
 from builder.heightfield.vector.work_plane_point import (
     WorkPlanePointDrag,
     begin_work_plane_point_drag,
@@ -37,7 +32,7 @@ from builder.heightfield.vector.work_plane_point import (
 )
 from builder.scene.scene import Scene
 from builder.scene.scene_types import Node
-from builder.scene.transforms import matrix_translation, world_matrix
+from builder.scene.transforms import world_matrix
 
 
 @dataclass
@@ -84,33 +79,32 @@ def pick_road_vertex_drag(
     px: float
     pz: float
     px, pz = hit_xz
-    distance_to_hf: float = vector3_distance(
-        camera.position, matrix_translation(hf_world)
-    )
-    line_radius: float = overlay_radius_for_camera(
-        camera, distance_to_hf, viewport_height_px, overlay_line_pixels
-    )
-    vertex_radius: float = vertex_pick_radius(line_radius)
     selected: set[str] = set(polyline_ids)
     best: RoadEndpointRef | None = None
-    best_dist: float = vertex_radius
+    best_dist: float = float("inf")
     polyline_id: str
     for polyline_id in selected:
         polyline: RoadPolyline | None = polyline_by_id(group, polyline_id)
         if polyline is None:
             continue
-        hit: RoadEndpointRef | None = nearest_vertex_ref(
-            px, pz, polyline, vertex_radius
-        )
-        if hit is None:
-            continue
-        x: float
-        z: float
-        x, z = polyline.points[hit.vertex_index]
-        dist: float = hypot(px - x, pz - z)
-        if dist <= best_dist:
-            best_dist = dist
-            best = hit
+        vertex_index: int
+        for vertex_index, (x, z) in enumerate(polyline.points):
+            vertex_radius: float = vertex_pick_radius_at(
+                camera,
+                hf_world,
+                x,
+                plane_y,
+                z,
+                viewport_height_px,
+            )
+            dist: float = hypot(px - x, pz - z)
+            if dist > vertex_radius:
+                continue
+            if dist <= best_dist:
+                best_dist = dist
+                best = RoadEndpointRef(
+                    polyline_id=polyline_id, vertex_index=vertex_index
+                )
     if best is None:
         return None
     polyline_hit: RoadPolyline | None = polyline_by_id(group, best.polyline_id)

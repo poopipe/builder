@@ -177,7 +177,7 @@ def selection_is_vector_layer_path_points(
 def selection_is_vector_workplane_nodes(
     scene: Scene, selected_ids: Sequence[str]
 ) -> bool:
-    """true when selection is vector shapes and/or path points under a layer"""
+    """true when selection is vector shapes, path points, or handles under a layer"""
     if not selected_ids:
         return False
     group_id: str
@@ -190,6 +190,13 @@ def selection_is_vector_workplane_nodes(
                 return False
             continue
         if node.role is NodeRole.path_point:
+            if not path_point_belongs_to_vector_layer(scene.nodes, group_id):
+                return False
+            continue
+        if (
+            node.role is NodeRole.path_handle_in
+            or node.role is NodeRole.path_handle_out
+        ):
             if not path_point_belongs_to_vector_layer(scene.nodes, group_id):
                 return False
             continue
@@ -307,8 +314,14 @@ def translate_plane_handle_size(size: float) -> float:
 def snap_vector_point_translation(
     node: Node, *, allow_y: bool = False
 ) -> Node:
-    """force a vector-layer path_point onto its parent-local work plane (y=0)"""
-    if node.role is not NodeRole.path_point or allow_y:
+    """force a vector path point or handle onto its parent-local work plane (y=0)"""
+    is_handle: bool = (
+        node.role is NodeRole.path_handle_in
+        or node.role is NodeRole.path_handle_out
+    )
+    if (
+        node.role is not NodeRole.path_point and not is_handle
+    ) or allow_y:
         return node
     translation: Vector3 = node.transform.translation
     if abs(float(translation.y)) < 1e-12:
@@ -326,7 +339,7 @@ def snap_vector_point_translation(
 def snap_vector_points_to_plane(
     scene: Scene, selected_ids: Sequence[str]
 ) -> None:
-    """keep selected non-road vector-layer path_points at local y=0 after drag"""
+    """keep selected non-road vector path points/handles at local y=0 after drag"""
     group_id: str
     for group_id in selected_ids:
         node: Node | None = scene.nodes.get(group_id)

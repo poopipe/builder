@@ -25,9 +25,17 @@ from builder.heightfield.heightfield_types import (
 )
 from builder.heightfield.heightmap_catalog import HeightmapCatalog
 from builder.heightfield.sample import sample_height
-from builder.heightfield.vector.edit import append_vector_sculpt_edit_layer
+from builder.heightfield.vector.edit import (
+    add_vector_shape,
+    append_vector_sculpt_edit_layer,
+)
 from builder.heightfield.vector.rasterize import rasterize_vector_layer
 from builder.scene.scene_types import Node, transform_at
+
+
+def seed_circle(layer_nodes: list[Node]) -> list[Node]:
+    layer: Node = next(n for n in layer_nodes if n.vector_layer is not None)
+    return [*layer_nodes, *add_vector_shape(layer.id, "circle")]
 
 
 def try_init_gl() -> bool:
@@ -68,6 +76,7 @@ class TestGpuSculptStamp(unittest.TestCase):
                 cache_dir=Path(tmp) / "cpu",
                 default_shape_kind="circle",
             )
+            new_nodes = seed_circle(new_nodes)
             nodes_cpu: dict[str, Node] = {
                 hf_id: Node(
                     id=hf_id,
@@ -100,6 +109,7 @@ class TestGpuSculptStamp(unittest.TestCase):
                 cache_dir=Path(tmp) / "gpu",
                 default_shape_kind="circle",
             )
+            new_nodes_gpu = seed_circle(new_nodes_gpu)
             nodes_gpu: dict[str, Node] = {
                 hf_id: Node(
                     id=hf_id,

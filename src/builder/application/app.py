@@ -43,6 +43,7 @@ from pyray import (
 from builder.application.application_state import ApplicationState
 from builder.commands.commands_types import CommandEntry, CommandItem
 from builder.commands.file import (
+    apply_export_heightfield_fbx_path,
     apply_export_heightmap_path,
     apply_export_tb_roads_path,
     apply_import_heightfield_albedo_path,
@@ -252,6 +253,7 @@ def apply_text_exit_key(ui: UiState) -> None:
         or ui.file_browser is not None
         or ui.list_picker is not None
         or ui.color_palette is not None
+        or ui.vector_shape_place is not None
     ):
         set_exit_key(0)
     else:
@@ -548,6 +550,8 @@ class Application:
                 bind_entry(self, CommandEntry(cmd_group, None)),
                 bind_entry(self, CommandEntry(cmd_parent, None)),
                 bind_entry(self, CommandEntry(cmd_unparent, None)),
+                heightmap_catalog=self.application.heightmap_catalog,
+                heightfield_gpu=self.scene.heightfield_gpu,
             )
 
         mesh_rows: list[MeshRow] = []
@@ -768,6 +772,8 @@ class Application:
                             apply_export_tb_roads_path(self, chosen)
                         case FileBrowserPurpose.import_tb_objects:
                             apply_import_tb_objects_path(self, chosen)
+                        case FileBrowserPurpose.export_heightfield_fbx:
+                            apply_export_heightfield_fbx_path(self, chosen)
                 case None:
                     pass
 

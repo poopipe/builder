@@ -13,6 +13,7 @@ from builder.heightfield.height_export import (
     composite_height_buffer,
     export_composited_height,
     pack_u16_heights,
+    suggested_texture_layer_size_m,
 )
 from builder.heightfield.height_image_decode import samples_from_f32
 from builder.heightfield.height_image_types import HeightSampleType
@@ -148,6 +149,14 @@ class TestCompositeExport(unittest.TestCase):
             assert isinstance(grid, dict)
             self.assertEqual(grid["origin_x"], 200000.0)
             self.assertEqual(grid["origin_z"], 5000.0)
+            tb: object = meta["terrain_builder"]
+            assert isinstance(tb, dict)
+            mapframe: object = tb["mapframe"]
+            assert isinstance(mapframe, dict)
+            self.assertEqual(mapframe["left_bottom_x"], 200000.0)
+            self.assertEqual(mapframe["left_bottom_y"], 5000.0)
+            self.assertEqual(mapframe["terrain_size_m_x"], 256.0)
+            self.assertEqual(mapframe["texture_layer_size_m"], 32)
             # re-decode flips north→south, so buffer matches original
             decoded = asc_decode_height_image(asc_path)
             samples: list[float] = samples_from_f32(decoded.data)
@@ -178,6 +187,12 @@ class TestCompositeExport(unittest.TestCase):
     def test_pack_u16_endpoints(self) -> None:
         packed: list[int] = pack_u16_heights([10.0, 20.0], 10.0, 20.0)
         self.assertEqual(packed, [0, 65535])
+
+    def test_suggested_texture_layer_prefers_40(self) -> None:
+        self.assertEqual(
+            suggested_texture_layer_size_m(15360.0, 15360.0), 40
+        )
+        self.assertEqual(suggested_texture_layer_size_m(256.0, 256.0), 32)
 
 
 if __name__ == "__main__":

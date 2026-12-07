@@ -319,15 +319,17 @@ def stamp_brush_at_xz(context: VectorRasterContext, x: float, z: float) -> None:
 
 
 def soft_band_weight(signed_dist_metres: float, radius_metres: float) -> float:
-    """1 deep inside, 0 outside the soft band; smooth across ±radius"""
+    """1 inside/on the edge; full-radius smooth falloff only outside
+
+    signed_dist: negative inside, positive outside
+    """
     if radius_metres <= 1e-8:
         return 1.0 if signed_dist_metres <= 0.0 else 0.0
-    # signed_dist: negative inside, positive outside
-    if signed_dist_metres <= -radius_metres:
+    if signed_dist_metres <= 0.0:
         return 1.0
     if signed_dist_metres >= radius_metres:
         return 0.0
-    t: float = 0.5 - 0.5 * (signed_dist_metres / radius_metres)
+    t: float = 1.0 - signed_dist_metres / radius_metres
     return t * t * (3.0 - 2.0 * t)
 
 

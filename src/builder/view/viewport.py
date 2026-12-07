@@ -27,6 +27,7 @@ from pyray import (
     get_mouse_position,
     get_mouse_wheel_move,
     is_key_down,
+    is_key_pressed,
     is_mouse_button_down,
     is_mouse_button_pressed,
     is_mouse_button_released,
@@ -57,6 +58,7 @@ from builder.heightfield.vector.circle_handle import (
     CircleRadiusDrag,
     apply_circle_radius_drag,
     pick_circle_radius_handle,
+    ray_hit_hf_plane_xz,
 )
 from builder.heightfield.road_sections.overlay import draw_road_sections_overlays
 from builder.heightfield.road_sections.part_catalog import RoadPartsCatalog
@@ -87,17 +89,24 @@ from builder.heightfield.road_sections.vertex_gizmo import (
     pick_road_vertex_axis_drag,
     selection_pivot_world,
 )
+from builder.heightfield.vector.coords import vector_layer_plane_y
+from builder.heightfield.vector.edit import add_vector_shape
 from builder.heightfield.vector.overlay import (
     VectorOverlayCache,
     draw_vector_overlays,
 )
 from builder.heightfield.vector.pick import (
     VectorPointPickHit,
+    VectorStrokePickHit,
     pick_nearest_vector_point,
+    pick_nearest_vector_stroke,
+    point_belongs_to_shape,
 )
-from builder.ui.ui_state import UiState
+from builder.ui.ui_state import UiState, VectorShapePlacePending
 from builder.heightfield.vector.rasterize import (
     dirty_aabb_for_vector_nodes,
+    find_heightfield_group_for_descendant,
+    find_vector_layer_ancestor,
     regenerate_vectors_touching,
     union_aabb,
 )
@@ -127,6 +136,7 @@ from builder.scene.scene_types import (
     builtin_torus,
 )
 from builder.scene.selection import root_group_id
+from builder.scene.transforms import world_matrix
 from builder.session_journal import transform_payload
 from builder.view.draw_cache import DrawCache, clear_draw_cache
 from builder.view.gizmo import (
@@ -354,7 +364,80 @@ class Viewport:
         self.nodes.clear_selection()
         if ui is not None:
             ui.clear_road_polyline_selection()
+            ui.clear_vector_shape_place()
         end_gizmo_drag(self.gizmo)
+
+    def cancel_vector_shape_place_if_stale(self, ui: UiState) -> None:
+        """drop pending place when selection leaves the target layer"""
+        pending: VectorShapePlacePending | None = ui.vector_shape_place
+        if pending is None:
+            return
+        selected_id: str
+        for selected_id in self.nodes.selected_ids:
+            if selected_id == pending.layer_id:
+                return
+            layer_id: str | None = find_vector_layer_ancestor(
+                self.nodes.nodes, selected_id
+            )
+            if layer_id == pending.layer_id:
+                return
+        ui.clear_vector_shape_place()
+        if ui.status.startswith("Click work plane to place"):
+            ui.status = "Ready"
+
+    def try_place_vector_shape(
+        self,
+        ray: Ray,
+        heightmap_catalog: HeightmapCatalog,
+        ui: UiState,
+        *,
+        heightfield_gpu: HeightfieldGpuState | None = None,
+    ) -> bool:
+        """commit pending add-shape at the work-plane hit; true if handled"""
+        pending: VectorShapePlacePending | None = ui.vector_shape_place
+        if pending is None:
+            return False
+        layer: Node | None = self.nodes.nodes.get(pending.layer_id)
+        if layer is None or layer.vector_layer is None:
+            ui.clear_vector_shape_place()
+            return True
+        hf_id: str | None = find_heightfield_group_for_descendant(
+            self.nodes.nodes, pending.layer_id
+        )
+        if hf_id is None:
+            ui.clear_vector_shape_place()
+            return True
+        plane_y: float = vector_layer_plane_y(
+            self.nodes.nodes, pending.layer_id, hf_id
+        )
+        hf_world: Matrix = world_matrix(self.nodes.nodes, hf_id)
+        hit_xz: tuple[float, float] | None = ray_hit_hf_plane_xz(
+            ray, hf_world, plane_y
+        )
+        if hit_xz is None:
+            return True
+        label: str = pending.label if pending.label else pending.kind
+        new_nodes: list[Node] = add_vector_shape(
+            pending.layer_id,
+            pending.kind,
+            road=pending.road,
+            translation=Vector3(hit_xz[0], 0.0, hit_xz[1]),
+        )
+        self.nodes.add_nodes(new_nodes)
+        shape_id: str = new_nodes[0].id
+        regenerate_vectors_touching(
+            heightmap_catalog,
+            self.nodes.nodes,
+            [shape_id],
+            defer_gpu=False,
+            heightfield_gpu=heightfield_gpu,
+        )
+        self.nodes.set_selection([shape_id])
+        ui.clear_vector_shape_place()
+        ui.clear_road_polyline_selection()
+        end_gizmo_drag(self.gizmo)
+        ui.status = f"Added {label}"
+        return True
 
     def register_mesh(self, mesh_id: MeshId, prepared: PreparedMesh) -> None:
         """insert or replace a prepared mesh in the mesh table"""
@@ -420,7 +503,7 @@ class Viewport:
         viewport_height_px: float,
         ui: UiState,
     ) -> None:
-        """select a vector point, road polyline, mesh/heightfield group, or clear"""
+        """select a vector point, stroke, road polyline, mesh/heightfield, or clear"""
         additive: bool = is_key_down(KeyboardKey.KEY_LEFT_CONTROL) or is_key_down(
             KeyboardKey.KEY_RIGHT_CONTROL
         )
@@ -436,7 +519,24 @@ class Viewport:
             ray,
             self.camera,
             viewport_height_px,
+            self.nodes.selected_ids,
         )
+        stroke_hit: VectorStrokePickHit | None = pick_nearest_vector_stroke(
+            self.nodes.nodes,
+            ray,
+            self.camera,
+            viewport_height_px,
+            self.nodes.selected_ids,
+        )
+        # vertex wins over stroke when both hit the same shape
+        if (
+            point_hit is not None
+            and stroke_hit is not None
+            and point_belongs_to_shape(
+                self.nodes.nodes, point_hit.point_id, stroke_hit.shape_id
+            )
+        ):
+            stroke_hit = None
         mesh_hit: MeshPickHit | None = pick_nearest_mesh_node(
             self.nodes, self.mesh_table, ray, self.draw_cache
         )
@@ -448,10 +548,13 @@ class Viewport:
             beat_point: bool = (
                 point_hit is None or road_hit.distance <= point_hit.distance
             )
+            beat_stroke: bool = (
+                stroke_hit is None or road_hit.distance <= stroke_hit.distance
+            )
             beat_mesh: bool = (
                 mesh_hit is None or road_hit.distance <= mesh_hit.distance
             )
-            if beat_point and beat_mesh:
+            if beat_point and beat_stroke and beat_mesh:
                 if not additive:
                     self.nodes.set_selection([road_hit.usage_group_id])
                 elif road_hit.usage_group_id not in self.nodes.selected_ids:
@@ -462,15 +565,24 @@ class Viewport:
                     additive=additive,
                     endpoint=road_hit.endpoint,
                 )
+                ui.clear_vector_shape_place()
                 end_gizmo_drag(self.gizmo)
                 return
-        # point cubes beat the heightfield volume aabb; only lose to a closer mesh
+        # point cubes and strokes beat the heightfield volume; lose to closer mesh
         hit_id: str | None = None
         select_as_group: bool = True
         if point_hit is not None and (
             mesh_hit is None or point_hit.distance <= mesh_hit.distance
+        ) and (
+            stroke_hit is None or point_hit.distance <= stroke_hit.distance
         ):
             hit_id = point_hit.point_id
+            select_as_group = False
+        elif stroke_hit is not None and (
+            mesh_hit is None or stroke_hit.distance <= mesh_hit.distance
+        ):
+            # outline with no competing vertex: select the shape
+            hit_id = stroke_hit.shape_id
             select_as_group = False
         else:
             best_distance: float = float("inf")
@@ -492,6 +604,7 @@ class Viewport:
             self.nodes.toggle_selection(selected_id)
         else:
             self.nodes.set_selection([selected_id])
+        self.cancel_vector_shape_place_if_stale(ui)
         end_gizmo_drag(self.gizmo)
 
     def fly_keys_held(self) -> bool:
@@ -633,6 +746,14 @@ class Viewport:
         """orbit / pan / zoom / select / gizmo; keyboard fly when not typing"""
         self.apply_keyboard_fly(text_focused)
         fly_used_wheel: bool = self.apply_fly_wheel(text_focused)
+        if (
+            not text_focused
+            and ui.vector_shape_place is not None
+            and is_key_pressed(KeyboardKey.KEY_ESCAPE)
+        ):
+            ui.clear_vector_shape_place()
+            if ui.status.startswith("Click work plane to place"):
+                ui.status = "Ready"
         mouse: Vector2 = get_mouse_position()
         over: bool = mouse_in_rect(mouse, view_rect)
         if ui_blocks_mouse or not over:
@@ -961,12 +1082,24 @@ class Viewport:
             not block_left_click
             and is_mouse_button_pressed(MouseButton.MOUSE_BUTTON_LEFT)
         ):
+            if ui.vector_shape_place is not None:
+                self.try_place_vector_shape(
+                    ray,
+                    heightmap_catalog,
+                    ui,
+                    heightfield_gpu=self.heightfield_gpu,
+                )
+                return
             self.handle_selection_click(
                 ray, heightmap_catalog, float(view_rect.height), ui
             )
             return
 
         if is_mouse_button_pressed(MouseButton.MOUSE_BUTTON_RIGHT):
+            if ui.vector_shape_place is not None:
+                ui.clear_vector_shape_place()
+                if ui.status.startswith("Click work plane to place"):
+                    ui.status = "Ready"
             self.dragging_orbit = True
             self.last_mouse = mouse
         if is_mouse_button_pressed(MouseButton.MOUSE_BUTTON_MIDDLE):

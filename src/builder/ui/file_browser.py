@@ -70,6 +70,7 @@ class FileBrowserPurpose(IntEnum):
     import_heightfield_albedo = 6
     export_tb_roads = 7
     import_tb_objects = 8
+    export_heightfield_fbx = 9
 
 
 class FileBrowserCancel(IntEnum):
@@ -175,6 +176,8 @@ def browser_title(purpose: FileBrowserPurpose) -> str:
             return "Export TB road objects"
         case FileBrowserPurpose.import_tb_objects:
             return "Import TB objects"
+        case FileBrowserPurpose.export_heightfield_fbx:
+            return "Export heightfield FBX"
 
 
 def browser_confirm_label(purpose: FileBrowserPurpose) -> str:
@@ -198,6 +201,8 @@ def browser_confirm_label(purpose: FileBrowserPurpose) -> str:
             return "Export"
         case FileBrowserPurpose.import_tb_objects:
             return "Import"
+        case FileBrowserPurpose.export_heightfield_fbx:
+            return "Export"
 
 
 def make_open_browser(
@@ -259,6 +264,19 @@ def make_heightmap_export_browser(
         filter_suffix,
         initial_name,
         purpose=FileBrowserPurpose.export_heightmap,
+    )
+
+
+def make_heightfield_fbx_export_browser(
+    directory: Path,
+    initial_name: str = "height.fbx",
+) -> FileBrowserState:
+    """save-mode browser for exporting heightfield tile meshes as fbx"""
+    return make_save_browser(
+        directory,
+        ".fbx",
+        initial_name,
+        purpose=FileBrowserPurpose.export_heightfield_fbx,
     )
 
 

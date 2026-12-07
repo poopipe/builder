@@ -13,7 +13,6 @@ from pyray import (
     rl_mult_matrixf,
     rl_pop_matrix,
     rl_push_matrix,
-    vector3_distance,
 )
 
 from builder.heightfield.gpu.heightfield_gpu import (
@@ -47,15 +46,14 @@ from builder.heightfield.vector.coords import (
     ordered_child_nodes,
 )
 from builder.heightfield.vector.overlay import draw_polyline_flat, draw_polyline_shadow
-from builder.heightfield.road_sections.vertex_handle import vertex_cube_draw_size
 from builder.heightfield.vector.overlay_scale import (
+    cube_size_at_hf_local,
     overlay_line_pixels,
-    overlay_radius_for_camera,
     shadow_line_pixels,
 )
 from builder.heightfield.vector.work_plane_point import draw_work_plane_point
 from builder.scene.scene_types import Node
-from builder.scene.transforms import matrix_translation, world_matrix
+from builder.scene.transforms import world_matrix
 from builder.scene.visibility import node_effectively_visible
 from builder.ui.color_palette import palette_color
 from builder.view.line_shader import (
@@ -278,7 +276,9 @@ def draw_selected_polyline_vertices(
     plane_y: float,
     selected_polyline_ids: set[str],
     selected_endpoints: Sequence[RoadEndpointRef],
-    cube_size: float,
+    camera: Camera3D,
+    hf_world: Matrix,
+    viewport_height_px: float,
 ) -> None:
     """draw work-plane point cubes for every vertex on selected polylines"""
     polyline: RoadPolyline
@@ -291,7 +291,13 @@ def draw_selected_polyline_vertices(
                 selected_endpoints, polyline.id, vertex_index
             )
             draw_work_plane_point(
-                x, plane_y, z, cube_size, selected=selected
+                x,
+                plane_y,
+                z,
+                cube_size_at_hf_local(
+                    camera, hf_world, x, plane_y, z, viewport_height_px
+                ),
+                selected=selected,
             )
 
 
@@ -721,16 +727,7 @@ def draw_road_sections_overlays(
         for group_live, live_line in live_pairs:
             draw_polyline_flat_selected(line_batch, live_line, plane_y)
         flush_line_batch(line_batch, line_shader)
-    if selected_poly_set:
-        cube_size: float = vertex_cube_draw_size(0.0)
-        if camera is not None:
-            distance_to_hf: float = vector3_distance(
-                camera.position, matrix_translation(hf_world)
-            )
-            line_radius: float = overlay_radius_for_camera(
-                camera, distance_to_hf, viewport_height_px, overlay_line_pixels
-            )
-            cube_size = vertex_cube_draw_size(line_radius)
+    if selected_poly_set and camera is not None:
         shp_ends: Node
         for shp_ends in ordered_child_nodes(nodes, layer.id):
             if shp_ends.road_shp is None:
@@ -751,6 +748,8 @@ def draw_road_sections_overlays(
                     plane_y,
                     selected_poly_set,
                     selected_endpoints,
-                    cube_size,
+                    camera,
+                    hf_world,
+                    viewport_height_px,
                 )
     rl_pop_matrix()

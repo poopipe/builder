@@ -22,7 +22,7 @@ from builder.heightfield.heightmap_catalog import (
     materialize_heightmap_samples,
 )
 from builder.heightfield.paint import create_paint_heightmap
-from builder.heightfield.sparse_height import set_sample
+from builder.heightfield.sparse_height import get_sample, set_sample
 from builder.heightfield.road_sections.rasterize import (
     rasterize_road_sections_layer,
     sparse_centerline_xz,
@@ -463,6 +463,245 @@ class TestRibbonRasterize(unittest.TestCase):
                 u: float = float(i) / 63.0
                 samples.append(sample_height(catalog, updated, u, 0.5))
             self.assertGreaterEqual(min(samples), underlay_y - 0.05)
+
+
+class TestDependentRestamp(unittest.TestCase):
+    def test_road_above_sculpt_rebakes_after_underlay_change(self) -> None:
+        """restamp_absolute_layers_above updates ribbon bake when sculpt changes"""
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = HeightmapCatalog()
+            cache_dir = Path(tmp) / "heightmaps"
+            cache_dir.mkdir()
+            sculpt_id = create_paint_heightmap(
+                catalog,
+                label="sculpt",
+                width=64,
+                height=64,
+                cache_dir=cache_dir,
+            )
+            road_id = create_paint_heightmap(
+                catalog,
+                label="rs",
+                width=64,
+                height=64,
+                cache_dir=cache_dir,
+            )
+            coverage_id = create_paint_heightmap(
+                catalog,
+                label="rs_cov",
+                width=64,
+                height=64,
+                cache_dir=cache_dir,
+            )
+            layer_id: str = new_node_id()
+            shp_id: str = new_node_id()
+            usage_id: str = new_node_id()
+            group = RoadUsageGroupRecipe(
+                usage="primary",
+                kit="asf1",
+                polylines=(
+                    RoadPolyline(
+                        id="p0",
+                        points=tuple(
+                            (float(i) - 32.0, 0.0) for i in range(0, 65)
+                        ),
+                    ),
+                ),
+                ribbon_flatten=True,
+            )
+            from builder.heightfield.heightfield_types import (
+                SculptHeightSource,
+            )
+
+            heightfield = replace(
+                default_heightfield(),
+                edit_layers=(
+                    HeightEditLayer(
+                        name="Sculpt",
+                        height=SculptHeightSource(heightmap_id=sculpt_id),
+                    ),
+                    HeightEditLayer(
+                        name="Road Sections",
+                        height=RoadSectionsHeightSource(
+                            layer_node_id=layer_id,
+                            heightmap_id=road_id,
+                            coverage_id=coverage_id,
+                        ),
+                    ),
+                ),
+            )
+            nodes: dict[str, Node] = {
+                "hf1": Node(
+                    id="hf1",
+                    parent_id=None,
+                    transform=transform_at(Vector3(0.0, 0.0, 0.0)),
+                    mesh_id=None,
+                    heightfield=heightfield,
+                    name="Heightfield",
+                ),
+                layer_id: Node(
+                    id=layer_id,
+                    parent_id="hf1",
+                    transform=transform_at(Vector3(0.0, 0.0, 0.0)),
+                    mesh_id=None,
+                    road_sections_layer=RoadSectionsLayerRecipe(),
+                    name="Road Sections",
+                ),
+                shp_id: Node(
+                    id=shp_id,
+                    parent_id=layer_id,
+                    transform=transform_at(Vector3(0.0, 0.0, 0.0)),
+                    mesh_id=None,
+                    road_shp=RoadShpRecipe(source_path="x.shp"),
+                    name="roads",
+                ),
+                usage_id: Node(
+                    id=usage_id,
+                    parent_id=shp_id,
+                    transform=transform_at(Vector3(0.0, 0.0, 0.0)),
+                    mesh_id=None,
+                    road_usage_group=group,
+                    name="primary",
+                ),
+            }
+            # initial bake with sculpt=0
+            self.assertTrue(
+                rasterize_road_sections_layer(
+                    catalog,
+                    heightfield,
+                    nodes,
+                    layer_id,
+                    road_id,
+                    coverage_id,
+                    layer_index=1,
+                )
+            )
+            from builder.heightfield.sample import sample_height
+            from builder.heightfield.dependent_restamp import (
+                restamp_absolute_layers_above,
+            )
+
+            before: float = sample_height(catalog, heightfield, 0.5, 0.5)
+            # raise sculpt underlay across the field
+            sculpt_buf = catalog.buffers[sculpt_id]
+            y: int
+            x: int
+            for y in range(64):
+                for x in range(64):
+                    set_sample(sculpt_buf, x, y, 8.0)
+            # without restamp, road abs still cancels to old underlay
+            stale: float = sample_height(catalog, heightfield, 0.5, 0.5)
+            self.assertAlmostEqual(stale, before, places=1)
+            layout = heightfield_layout(heightfield)
+            dirty = (
+                -0.5 * layout.size_x,
+                0.5 * layout.size_x,
+                -0.5 * layout.size_z,
+                0.5 * layout.size_z,
+            )
+            restamp_absolute_layers_above(
+                catalog,
+                nodes,
+                "hf1",
+                changed_layer_index=0,
+                dirty_world_aabb=dirty,
+            )
+            after: float = sample_height(catalog, heightfield, 0.5, 0.5)
+            self.assertGreater(after, before + 4.0)
+
+    def test_disable_layer_without_restamp_keeps_road_bake(self) -> None:
+        """enabled toggle updates recipe only; abs/cov buffers stay cached"""
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = HeightmapCatalog()
+            cache_dir = Path(tmp) / "heightmaps"
+            cache_dir.mkdir()
+            road_id = create_paint_heightmap(
+                catalog,
+                label="rs",
+                width=32,
+                height=32,
+                cache_dir=cache_dir,
+            )
+            coverage_id = create_paint_heightmap(
+                catalog,
+                label="rs_cov",
+                width=32,
+                height=32,
+                cache_dir=cache_dir,
+            )
+            layer_id: str = new_node_id()
+            heightfield = replace(
+                default_heightfield(),
+                edit_layers=(
+                    HeightEditLayer(
+                        name="Road Sections",
+                        height=RoadSectionsHeightSource(
+                            layer_node_id=layer_id,
+                            heightmap_id=road_id,
+                            coverage_id=coverage_id,
+                        ),
+                        enabled=True,
+                    ),
+                ),
+            )
+            set_sample(catalog.buffers[road_id], 8, 8, 3.5)
+            set_sample(catalog.buffers[coverage_id], 8, 8, 1.0)
+            from builder.heightfield.regenerate import set_heightfield
+            from builder.scene.scene import Scene
+
+            scene = Scene()
+            scene.add_nodes(
+                [
+                    Node(
+                        id="hf1",
+                        parent_id=None,
+                        transform=transform_at(Vector3(0.0, 0.0, 0.0)),
+                        mesh_id=None,
+                        heightfield=heightfield,
+                        name="Heightfield",
+                    ),
+                    Node(
+                        id=layer_id,
+                        parent_id="hf1",
+                        transform=transform_at(Vector3(0.0, 0.0, 0.0)),
+                        mesh_id=None,
+                        road_sections_layer=RoadSectionsLayerRecipe(),
+                        name="Road Sections",
+                    ),
+                ]
+            )
+
+            class _Host:
+                nodes = scene
+
+                def register_mesh(self, mesh_id: object, prepared: object) -> None:
+                    return None
+
+                def unload_mesh(self, mesh_id: object) -> None:
+                    return None
+
+                def add_nodes(self, nodes: object) -> None:
+                    scene.add_nodes(nodes)
+
+            disabled_layers = (
+                replace(heightfield.edit_layers[0], enabled=False),
+            )
+            set_heightfield(
+                _Host(),
+                catalog,
+                "hf1",
+                replace(heightfield, edit_layers=disabled_layers),
+                restamp_vectors=False,
+            )
+            live = scene.nodes["hf1"].heightfield
+            assert live is not None
+            self.assertFalse(live.edit_layers[0].enabled)
+            self.assertAlmostEqual(
+                get_sample(catalog.buffers[road_id], 8, 8), 3.5
+            )
+            self.assertAlmostEqual(
+                get_sample(catalog.buffers[coverage_id], 8, 8), 1.0
+            )
 
 
 if __name__ == "__main__":

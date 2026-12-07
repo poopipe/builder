@@ -24,7 +24,6 @@ from pyray import (
     rl_mult_matrixf,
     rl_pop_matrix,
     rl_push_matrix,
-    vector3_distance,
 )
 
 from builder.heightfield.gpu.heightfield_gpu import (
@@ -41,6 +40,7 @@ from builder.heightfield.sample import (
 from builder.heightfield.vector.circle import CircleShapeParams, circle_rim_local_xz
 from builder.heightfield.vector.coords import (
     find_vector_shape_ancestor,
+    node_hf_local_position,
     ordered_child_nodes,
     vector_layer_is_linked,
     vector_layer_is_road,
@@ -51,15 +51,15 @@ from builder.heightfield.vector.coords import (
     vector_road_layer_index,
 )
 from builder.heightfield.vector.overlay_scale import (
+    cube_size_at_hf_local,
     overlay_line_pixels,
-    overlay_radius_for_camera,
-    point_cube_size_for_line_radius,
     shadow_line_pixels,
 )
 from builder.heightfield.vector.work_plane_point import (
     draw_work_plane_point,
     work_plane_point_selected_color,
 )
+from builder.path.points import child_with_role
 from builder.view.line_shader import (
     LineBatch,
     LineHeightDrape,
@@ -77,8 +77,8 @@ from builder.heightfield.vector.vector_types import (
     VectorShapeRecipe,
     world_xz_to_uv,
 )
-from builder.scene.scene_types import Node
-from builder.scene.transforms import matrix_translation, world_matrix
+from builder.scene.scene_types import Node, NodeRole
+from builder.scene.transforms import world_matrix
 from builder.scene.visibility import node_effectively_visible
 from builder.ui.color_palette import palette_color
 
@@ -86,7 +86,12 @@ from builder.ui.color_palette import palette_color
 overlay_color: Color = Color(80, 200, 255, 220)
 shadow_handle_color: Color = Color(180, 220, 255, 255)
 stem_color: Color = Color(120, 180, 220, 200)
+handle_stem_color: Color = Color(160, 120, 220, 220)
 plane_color: Color = Color(80, 180, 255, 36)
+_handle_roles: tuple[NodeRole, NodeRole] = (
+    NodeRole.path_handle_in,
+    NodeRole.path_handle_out,
+)
 # subdivide long segments so the shadow drapes over hills
 overlay_step_metres: float = 2.0
 _min_segment_length: float = 1e-6
@@ -486,7 +491,9 @@ def draw_road_point_stems(
     size_z: float,
     selected_ids: set[str],
     stem_thickness_px: float,
-    cube_size: float,
+    camera: Camera3D,
+    hf_world: Matrix,
+    viewport_height_px: float,
     lift: float,
 ) -> None:
     """shadow cubes, stems, and ribbon-height markers for road points"""
@@ -525,11 +532,14 @@ def draw_road_point_stems(
             if point_id in selected_ids
             else shadow_handle_color
         )
+        shadow_cube: float = cube_size_at_hf_local(
+            camera, hf_world, px, shadow, pz, viewport_height_px
+        )
         draw_cube(
             Vector3(px, shadow, pz),
-            cube_size,
-            cube_size,
-            cube_size,
+            shadow_cube,
+            shadow_cube,
+            shadow_cube,
             handle_color,
         )
         add_line_segment(
@@ -543,11 +553,14 @@ def draw_road_point_stems(
             stem_color,
             stem_thickness_px,
         )
+        ribbon_cube: float = cube_size_at_hf_local(
+            camera, hf_world, px, ribbon, pz, viewport_height_px
+        )
         draw_cube(
             Vector3(px, ribbon, pz),
-            cube_size * 0.85,
-            cube_size * 0.85,
-            cube_size * 0.85,
+            ribbon_cube * 0.85,
+            ribbon_cube * 0.85,
+            ribbon_cube * 0.85,
             handle_color,
         )
 
@@ -560,7 +573,9 @@ def draw_shape_flat(
     plane_y: float,
     selected_ids: set[str],
     thickness_px: float,
-    cube_size: float,
+    camera: Camera3D,
+    hf_world: Matrix,
+    viewport_height_px: float,
     *,
     detail: bool,
     line_color: Color | None = None,
@@ -595,6 +610,28 @@ def draw_shape_flat(
         )
     if not detail:
         return
+    show_handles_for: set[str] = set()
+    selected_id: str
+    for selected_id in selected_ids:
+        selected_node: Node | None = nodes.get(selected_id)
+        if selected_node is None:
+            continue
+        if selected_node.role is NodeRole.path_point:
+            if selected_node.parent_id == shape.id:
+                show_handles_for.add(selected_id)
+            continue
+        if selected_node.role not in _handle_roles:
+            continue
+        parent_id: str | None = selected_node.parent_id
+        if parent_id is None:
+            continue
+        parent: Node | None = nodes.get(parent_id)
+        if (
+            parent is not None
+            and parent.role is NodeRole.path_point
+            and parent.parent_id == shape.id
+        ):
+            show_handles_for.add(parent_id)
     entry: tuple[str, float, float]
     for entry in vector_point_entries(
         nodes, shape.id, heightfield_group_id
@@ -607,9 +644,46 @@ def draw_shape_flat(
             px,
             plane_y,
             pz,
-            cube_size,
+            cube_size_at_hf_local(
+                camera, hf_world, px, plane_y, pz, viewport_height_px
+            ),
             selected=point_id in selected_ids,
         )
+        if point_id not in show_handles_for:
+            continue
+        role: NodeRole
+        for role in _handle_roles:
+            handle: Node | None = child_with_role(nodes, point_id, role)
+            if handle is None:
+                continue
+            if not node_effectively_visible(nodes, handle.id):
+                continue
+            local = node_hf_local_position(
+                nodes, handle.id, heightfield_group_id
+            )
+            hx: float = float(local.x)
+            hz: float = float(local.z)
+            add_line_segment(
+                batch,
+                px,
+                plane_y,
+                pz,
+                hx,
+                plane_y,
+                hz,
+                handle_stem_color,
+                thickness_px * 0.75,
+            )
+            draw_work_plane_point(
+                hx,
+                plane_y,
+                hz,
+                cube_size_at_hf_local(
+                    camera, hf_world, hx, plane_y, hz, viewport_height_px
+                ),
+                selected=handle.id in selected_ids,
+                handle=True,
+            )
     if (
         recipe is not None
         and recipe.kind == "circle"
@@ -631,7 +705,18 @@ def draw_shape_flat(
                 points_xz[0][0], points_xz[0][1], shape_radius
             )
             draw_work_plane_point(
-                rim_x, plane_y, rim_z, cube_size, selected=True
+                rim_x,
+                plane_y,
+                rim_z,
+                cube_size_at_hf_local(
+                    camera,
+                    hf_world,
+                    rim_x,
+                    plane_y,
+                    rim_z,
+                    viewport_height_px,
+                ),
+                selected=True,
             )
 
 
@@ -735,13 +820,6 @@ def draw_vector_overlays(
     if cache is not None:
         clear_overlay_cache_if_stale(cache, revision)
     hf_world: Matrix = world_matrix(nodes, heightfield_group.id)
-    distance: float = vector3_distance(
-        camera.position, matrix_translation(hf_world)
-    )
-    overlay_radius: float = overlay_radius_for_camera(
-        camera, distance, viewport_height_px, overlay_line_pixels
-    )
-    cube_size: float = point_cube_size_for_line_radius(overlay_radius)
     clear_line_batch(line_batch)
     # pyray's rl_mult_matrixf wants float*; matrix_to_float_v returns float16
     rl_push_matrix()
@@ -811,7 +889,9 @@ def draw_vector_overlays(
                     size_z,
                     selected_set,
                     shadow_line_pixels * 0.6,
-                    cube_size,
+                    camera,
+                    hf_world,
+                    viewport_height_px,
                     0.0,
                 )
                 flush_line_batch(
@@ -832,7 +912,9 @@ def draw_vector_overlays(
             plane_y,
             selected_set,
             overlay_line_pixels,
-            cube_size,
+            camera,
+            hf_world,
+            viewport_height_px,
             detail=detail,
             line_color=palette_color(shape_flat.color_index),
             cache=cache,

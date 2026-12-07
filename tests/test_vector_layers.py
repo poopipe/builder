@@ -43,21 +43,34 @@ from builder.heightfield.vector.coords import (
     vector_point_xzy,
 )
 from builder.heightfield.vector.overlay_scale import (
+    cube_size_at_hf_local,
+    metres_per_pixel_for_camera,
     overlay_line_pixels,
-    overlay_radius_for_camera,
+    point_cube_size_for_camera,
     point_cube_size_for_line_radius,
+    point_cube_stroke_multiple,
 )
 from builder.heightfield.vector.edit import (
+    add_vector_shape,
     append_polyline_point,
     append_vector_edit_layer,
     append_vector_road_edit_layer,
     append_vector_sculpt_edit_layer,
+    circle_bezier_kappa,
+    convert_vector_shape_to_polyline,
     delete_vector_points,
+    duplicate_vector_shape,
     strip_vector_sources_from_heightfield,
 )
+from builder.heightfield.vector.polyline import PolylineShapeParams
+from builder.heightfield.vector.rectangle import rectangle_corners
 from builder.path.path_types import PathPointRecipe
-from builder.path.points import default_path_point_recipe
-from builder.heightfield.vector.pick import pick_nearest_vector_point
+from builder.path.points import default_path_point_recipe, ordered_path_points
+from builder.heightfield.vector.pick import (
+    pick_nearest_vector_point,
+    pick_nearest_vector_stroke,
+    point_belongs_to_shape,
+)
 from builder.heightfield.vector.road import (
     absolute_road_points,
     blend_ribbon_height,
@@ -71,6 +84,7 @@ from builder.heightfield.vector.stamp import (
     apply_weighted_sample,
     is_absolute_flatten_brush,
     is_flatten_brush,
+    soft_band_weight,
     stamp_brush_at_uv,
     vector_flatten_target,
 )
@@ -85,18 +99,20 @@ from builder.heightfield.gpu.sculpt_stamp import (
 from builder.heightfield.vector.rasterize import (
     cpu_stamp_sculpt_shape,
     dirty_aabb_for_vector_nodes,
+    regenerate_vector_layer_full,
     regenerate_vector_sources,
     regenerate_vectors_touching,
     stamp_densify_step_metres,
     union_aabb,
 )
+from builder.scene.order import move_sibling_before, sibling_ids
 from builder.heightfield.vector.rectangle import (
     RectangleShapeParams,
     oriented_rectangle_hf_corners,
     rectangle_rasterize,
 )
 from builder.scene.transform_ops import rotate_transform_local
-from builder.scene.transforms import rotate_nested_about_world_pivot
+from builder.scene.transforms import rotate_nested_about_world_pivot, world_matrix
 from builder.view.gizmo import (
     filter_gizmo_axes_for_selection,
     snap_vector_point_translation,
@@ -124,11 +140,32 @@ from builder.io.scene_format import (
 from builder.scene.scene_types import Node, NodeRole, builtin_cube, transform_at
 
 
+def seed_shape_nodes(
+    layer_nodes: list[Node],
+    kind: str = "polyline",
+    *,
+    road: bool = False,
+) -> list[Node]:
+    """append a default shape under the vector layer from an empty append"""
+    layer: Node = next(n for n in layer_nodes if n.vector_layer is not None)
+    return [*layer_nodes, *add_vector_shape(layer.id, kind, road=road)]
+
+
 class TestVectorRegistry(unittest.TestCase):
     def test_registered_kinds(self) -> None:
         kinds: set[str] = {spec.kind for spec in vector_shape_specs}
         self.assertEqual(kinds, {"polyline", "circle", "rectangle"})
         self.assertEqual(get_vector_shape_spec("polyline").label, "Polyline")
+
+
+class TestSoftBandWeight(unittest.TestCase):
+    def test_exterior_only_falloff(self) -> None:
+        radius: float = 4.0
+        self.assertEqual(soft_band_weight(-1.0, radius), 1.0)
+        self.assertEqual(soft_band_weight(0.0, radius), 1.0)
+        self.assertEqual(soft_band_weight(radius, radius), 0.0)
+        # smoothstep(0.5) == 0.5
+        self.assertAlmostEqual(soft_band_weight(radius * 0.5, radius), 0.5)
 
 
 class TestVectorRasterize(unittest.TestCase):
@@ -353,11 +390,197 @@ class TestVectorHybridLink(unittest.TestCase):
                 case _:
                     self.fail("expected VectorHeightSource")
             shape_nodes = [node for node in nodes if node.vector_shape is not None]
-            self.assertEqual(len(shape_nodes), 1)
+            self.assertEqual(len(shape_nodes), 0)
             points = [
                 node for node in nodes if node.role is NodeRole.path_point
             ]
-            self.assertGreaterEqual(len(points), 2)
+            self.assertEqual(len(points), 0)
+
+    def test_convert_circle_to_polyline_uses_kappa_handles(self) -> None:
+        catalog: HeightmapCatalog = HeightmapCatalog()
+        with tempfile.TemporaryDirectory() as tmp:
+            heightfield = default_heightfield()
+            _, layer_nodes = append_vector_edit_layer(
+                catalog,
+                heightfield,
+                "hf1",
+                cache_dir=Path(tmp),
+            )
+            layer_nodes = seed_shape_nodes(layer_nodes, "circle")
+            nodes: dict[str, Node] = {n.id: n for n in layer_nodes}
+            shape: Node = next(
+                n for n in layer_nodes if n.vector_shape is not None
+            )
+            assert shape.vector_shape is not None
+            radius: float = 10.0
+            match shape.vector_shape.params:
+                case CircleShapeParams() as cp:
+                    radius = float(cp.radius.value)
+                case _:
+                    self.fail("expected CircleShapeParams")
+            converted = convert_vector_shape_to_polyline(nodes, shape.id)
+            assert converted is not None
+            new_recipe, remove_ids, add_nodes = converted
+            self.assertEqual(new_recipe.kind, "polyline")
+            match new_recipe.params:
+                case PolylineShapeParams() as poly:
+                    self.assertTrue(poly.closed.value)
+                case _:
+                    self.fail("expected PolylineShapeParams")
+            self.assertGreater(len(remove_ids), 0)
+            for node in add_nodes:
+                nodes[node.id] = node
+            # simulate replace: drop old points from working dict for ordered query
+            for rid in remove_ids:
+                nodes.pop(rid, None)
+            nodes[shape.id] = replace(shape, vector_shape=new_recipe)
+            points = ordered_path_points(nodes, shape.id)
+            self.assertEqual(len(points), 4)
+            plus_x: Node = points[0]
+            self.assertAlmostEqual(
+                float(plus_x.transform.translation.x), radius, places=5
+            )
+            out_handle = next(
+                n
+                for n in add_nodes
+                if n.parent_id == plus_x.id
+                and n.role is NodeRole.path_handle_out
+            )
+            self.assertAlmostEqual(
+                float(out_handle.transform.translation.z),
+                circle_bezier_kappa * radius,
+                places=5,
+            )
+
+    def test_convert_rectangle_to_polyline_corners(self) -> None:
+        catalog: HeightmapCatalog = HeightmapCatalog()
+        with tempfile.TemporaryDirectory() as tmp:
+            heightfield = default_heightfield()
+            _, layer_nodes = append_vector_edit_layer(
+                catalog,
+                heightfield,
+                "hf1",
+                cache_dir=Path(tmp),
+            )
+            layer_nodes = seed_shape_nodes(layer_nodes, "rectangle")
+            nodes = {n.id: n for n in layer_nodes}
+            shape = next(n for n in layer_nodes if n.vector_shape is not None)
+            source_corners = rectangle_corners(
+                [
+                    (
+                        float(p.transform.translation.x),
+                        float(p.transform.translation.z),
+                    )
+                    for p in ordered_path_points(nodes, shape.id)
+                ]
+            )
+            assert source_corners is not None
+            converted = convert_vector_shape_to_polyline(nodes, shape.id)
+            assert converted is not None
+            new_recipe, remove_ids, add_nodes = converted
+            self.assertEqual(new_recipe.kind, "polyline")
+            for rid in remove_ids:
+                nodes.pop(rid, None)
+            for node in add_nodes:
+                nodes[node.id] = node
+            nodes[shape.id] = replace(shape, vector_shape=new_recipe)
+            points = ordered_path_points(nodes, shape.id)
+            self.assertEqual(len(points), 4)
+            got: list[tuple[float, float]] = [
+                (
+                    float(p.transform.translation.x),
+                    float(p.transform.translation.z),
+                )
+                for p in points
+            ]
+            self.assertEqual(got, source_corners)
+
+    def test_convert_polyline_rejected(self) -> None:
+        catalog: HeightmapCatalog = HeightmapCatalog()
+        with tempfile.TemporaryDirectory() as tmp:
+            heightfield = default_heightfield()
+            _, layer_nodes = append_vector_edit_layer(
+                catalog,
+                heightfield,
+                "hf1",
+                cache_dir=Path(tmp),
+            )
+            layer_nodes = seed_shape_nodes(layer_nodes, "polyline")
+            nodes = {n.id: n for n in layer_nodes}
+            shape = next(n for n in layer_nodes if n.vector_shape is not None)
+            self.assertIsNone(
+                convert_vector_shape_to_polyline(nodes, shape.id)
+            )
+
+    def test_duplicate_vector_shape_nudges_and_remaps(self) -> None:
+        catalog: HeightmapCatalog = HeightmapCatalog()
+        with tempfile.TemporaryDirectory() as tmp:
+            heightfield = default_heightfield()
+            updated, layer_nodes = append_vector_edit_layer(
+                catalog,
+                heightfield,
+                "hf1",
+                cache_dir=Path(tmp),
+            )
+            layer_nodes = seed_shape_nodes(layer_nodes, "polyline")
+            nodes: dict[str, Node] = {
+                "hf1": Node(
+                    id="hf1",
+                    parent_id=None,
+                    transform=transform_at(Vector3(0.0, 0.0, 0.0)),
+                    mesh_id=None,
+                    heightfield=updated,
+                    name="Heightfield",
+                )
+            }
+            node: Node
+            for node in layer_nodes:
+                nodes[node.id] = node
+            shape: Node = next(
+                n for n in layer_nodes if n.vector_shape is not None
+            )
+            source_children: list[Node] = [
+                n for n in nodes.values() if n.parent_id == shape.id
+            ]
+            self.assertGreater(len(source_children), 0)
+            clones: list[Node] | None = duplicate_vector_shape(
+                nodes, shape.id
+            )
+            assert clones is not None
+            new_shape: Node = clones[0]
+            self.assertIsNotNone(new_shape.vector_shape)
+            self.assertNotEqual(new_shape.id, shape.id)
+            self.assertEqual(new_shape.parent_id, shape.parent_id)
+            self.assertAlmostEqual(
+                float(new_shape.transform.translation.x),
+                float(shape.transform.translation.x) + 10.0,
+            )
+            self.assertAlmostEqual(
+                float(new_shape.transform.translation.z),
+                float(shape.transform.translation.z),
+            )
+            clone_children: list[Node] = [
+                n for n in clones if n.parent_id == new_shape.id
+            ]
+            self.assertEqual(len(clone_children), len(source_children))
+            clone_ids: set[str] = {n.id for n in clones}
+            self.assertNotIn(shape.id, clone_ids)
+            child: Node
+            for child in clone_children:
+                self.assertNotIn(child.id, nodes)
+            for node in clones:
+                nodes[node.id] = node
+            regenerate_vector_sources(catalog, updated, nodes)
+            source = updated.edit_layers[0].height
+            assert isinstance(source, VectorHeightSource)
+            self.assertGreater(
+                max(
+                    materialize_heightmap_samples(
+                        catalog.buffers[source.heightmap_id]
+                    )
+                ),
+                0.0,
+            )
 
     def test_move_point_changes_buffer(self) -> None:
         catalog: HeightmapCatalog = HeightmapCatalog()
@@ -371,6 +594,7 @@ class TestVectorHybridLink(unittest.TestCase):
                 cache_dir=Path(tmp),
                 default_shape_kind="circle",
             )
+            new_nodes = seed_shape_nodes(new_nodes, "circle")
             nodes: dict[str, Node] = {
                 hf_id: Node(
                     id=hf_id,
@@ -439,6 +663,7 @@ class TestVectorHybridLink(unittest.TestCase):
                 cache_dir=Path(tmp),
                 default_shape_kind="polyline",
             )
+            new_nodes = seed_shape_nodes(new_nodes, "polyline")
             nodes: dict[str, Node] = {node.id: node for node in new_nodes}
             shape: Node = next(
                 node for node in new_nodes if node.vector_shape is not None
@@ -528,6 +753,7 @@ class TestVectorSceneRoundTrip(unittest.TestCase):
                 "hf1",
                 cache_dir=Path(tmp),
             )
+            new_nodes = seed_shape_nodes(new_nodes, "polyline")
             hf_node: Node = Node(
                 id="hf1",
                 parent_id=None,
@@ -728,6 +954,7 @@ class TestVectorSculpt(unittest.TestCase):
                 "hf1",
                 cache_dir=Path(tmp),
             )
+            new_nodes = seed_shape_nodes(new_nodes, "polyline")
             shape: Node = next(
                 node for node in new_nodes if node.vector_shape is not None
             )
@@ -810,6 +1037,7 @@ class TestVectorWorkPlane(unittest.TestCase):
             "hf1",
             cache_dir=cache_dir,
         )
+        new_nodes = seed_shape_nodes(new_nodes, "polyline")
         nodes: dict[str, Node] = {
             "hf1": Node(
                 id="hf1",
@@ -926,12 +1154,88 @@ class TestVectorWorkPlane(unittest.TestCase):
             self.assertIsNotNone(hit)
             assert hit is not None
             self.assertEqual(hit.point_id, point.id)
-            line_radius: float = overlay_radius_for_camera(
-                camera, 100.0, viewport_height, overlay_line_pixels
+            hf_world = world_matrix(nodes, hf_id)
+            half: float = (
+                cube_size_at_hf_local(
+                    camera, hf_world, px, 5.0, pz, viewport_height
+                )
+                * 0.5
             )
-            half: float = point_cube_size_for_line_radius(line_radius) * 0.5
             self.assertAlmostEqual(
                 hit.distance, 20.0 - (5.0 + half), places=2
+            )
+            self.assertAlmostEqual(
+                point_cube_size_for_line_radius(1.0), 8.0
+            )
+            dist: float = 50.0
+            expected: float = (
+                point_cube_stroke_multiple
+                * overlay_line_pixels
+                * metres_per_pixel_for_camera(camera, dist, viewport_height)
+            )
+            self.assertAlmostEqual(
+                point_cube_size_for_camera(camera, dist, viewport_height),
+                expected,
+            )
+
+    def test_stroke_pick_and_prefer_vertex(self) -> None:
+        catalog: HeightmapCatalog = HeightmapCatalog()
+        with tempfile.TemporaryDirectory() as tmp:
+            nodes, _hf_id, layer_id, shape_id = self.build_layer_scene(
+                catalog, Path(tmp)
+            )
+            points = [
+                node
+                for node in nodes.values()
+                if node.parent_id == shape_id
+                and node.role is NodeRole.path_point
+            ]
+            self.assertGreaterEqual(len(points), 2)
+            mid_x: float = (
+                float(points[0].transform.translation.x)
+                + float(points[1].transform.translation.x)
+            ) * 0.5
+            mid_z: float = (
+                float(points[0].transform.translation.z)
+                + float(points[1].transform.translation.z)
+            ) * 0.5
+            ray: Ray = Ray(
+                Vector3(mid_x, 20.0, mid_z),
+                Vector3(0.0, -1.0, 0.0),
+            )
+            camera: Camera3D = Camera3D()
+            camera.position = Vector3(0.0, 100.0, 0.0)
+            camera.target = Vector3(0.0, 0.0, 0.0)
+            camera.up = Vector3(0.0, 0.0, 1.0)
+            camera.fovy = 60.0
+            camera.projection = CameraProjection.CAMERA_PERSPECTIVE
+            stroke = pick_nearest_vector_stroke(
+                nodes, ray, camera, 1440.0, [shape_id]
+            )
+            self.assertIsNotNone(stroke)
+            assert stroke is not None
+            self.assertEqual(stroke.shape_id, shape_id)
+            # aim at a vertex: both point and stroke hit; vertex wins by ownership
+            px: float = float(points[0].transform.translation.x)
+            pz: float = float(points[0].transform.translation.z)
+            vert_ray: Ray = Ray(
+                Vector3(px, 20.0, pz),
+                Vector3(0.0, -1.0, 0.0),
+            )
+            point_hit = pick_nearest_vector_point(
+                nodes, vert_ray, camera, 1440.0
+            )
+            stroke_at_vert = pick_nearest_vector_stroke(
+                nodes, vert_ray, camera, 1440.0, [layer_id]
+            )
+            self.assertIsNotNone(point_hit)
+            self.assertIsNotNone(stroke_at_vert)
+            assert point_hit is not None
+            assert stroke_at_vert is not None
+            self.assertTrue(
+                point_belongs_to_shape(
+                    nodes, point_hit.point_id, stroke_at_vert.shape_id
+                )
             )
 
 
@@ -975,6 +1279,7 @@ class TestVectorRoad(unittest.TestCase):
                 "hf1",
                 cache_dir=Path(tmp),
             )
+            new_nodes = seed_shape_nodes(new_nodes, "polyline", road=True)
             point: Node = next(
                 node
                 for node in new_nodes
@@ -1471,6 +1776,7 @@ class TestVectorRoad(unittest.TestCase):
                 "hf1",
                 cache_dir=Path(tmp),
             )
+            new_nodes = seed_shape_nodes(new_nodes, "polyline", road=True)
             shape: Node = next(
                 node for node in new_nodes if node.vector_shape is not None
             )
@@ -1739,6 +2045,7 @@ class TestVectorDirtyRestamp(unittest.TestCase):
                 cache_dir=Path(tmp),
                 default_shape_kind="circle",
             )
+            new_nodes = seed_shape_nodes(new_nodes, "circle")
             nodes: dict[str, Node] = {
                 hf_id: Node(
                     id=hf_id,
@@ -1813,6 +2120,83 @@ class TestVectorDirtyRestamp(unittest.TestCase):
         u = union_aabb(a, b)
         assert u is not None
         self.assertEqual(u, (-1.0, 3.0, -4.0, 2.0))
+
+    def test_shape_sibling_order_controls_composite(self) -> None:
+        """later sibling wins at overlap; reorder + full restamp flips the top"""
+        catalog: HeightmapCatalog = HeightmapCatalog()
+        with tempfile.TemporaryDirectory() as tmp:
+            heightfield = default_heightfield()
+            updated, layer_nodes = append_vector_sculpt_edit_layer(
+                catalog,
+                heightfield,
+                "hf1",
+                cache_dir=Path(tmp),
+            )
+            layer: Node = next(
+                n for n in layer_nodes if n.vector_layer is not None
+            )
+            lo_nodes: list[Node] = add_vector_shape(
+                layer.id, "circle", label="Low"
+            )
+            hi_nodes: list[Node] = add_vector_shape(
+                layer.id, "circle", label="High"
+            )
+            lo_shape: Node = lo_nodes[0]
+            hi_shape: Node = hi_nodes[0]
+            assert lo_shape.vector_shape is not None
+            assert hi_shape.vector_shape is not None
+            lo_shape = replace(
+                lo_shape,
+                vector_shape=replace(
+                    lo_shape.vector_shape,
+                    apply_mode=VectorApplyMode.fill,
+                    brush_kind="flatten_absolute",
+                    offset=FloatParam(3.0, label="Offset", step=0.25),
+                    intensity=FloatParam(1.0, label="Intensity", step=0.05),
+                ),
+            )
+            hi_shape = replace(
+                hi_shape,
+                vector_shape=replace(
+                    hi_shape.vector_shape,
+                    apply_mode=VectorApplyMode.fill,
+                    brush_kind="flatten_absolute",
+                    offset=FloatParam(9.0, label="Offset", step=0.25),
+                    intensity=FloatParam(1.0, label="Intensity", step=0.05),
+                ),
+            )
+            nodes: dict[str, Node] = {
+                "hf1": Node(
+                    id="hf1",
+                    parent_id=None,
+                    transform=transform_at(Vector3(0.0, 0.0, 0.0)),
+                    mesh_id=None,
+                    heightfield=updated,
+                    name="Heightfield",
+                ),
+                layer.id: layer,
+            }
+            child: Node
+            for child in [*lo_nodes[1:], *hi_nodes[1:]]:
+                nodes[child.id] = child
+            nodes[lo_shape.id] = lo_shape
+            nodes[hi_shape.id] = hi_shape
+            self.assertEqual(
+                sibling_ids(nodes, layer.id), [lo_shape.id, hi_shape.id]
+            )
+            regenerate_vector_sources(catalog, updated, nodes)
+            top_before: float = sample_height(catalog, updated, 0.5, 0.5)
+            self.assertAlmostEqual(top_before, 9.0, places=1)
+
+            rebuilt = move_sibling_before(nodes, lo_shape.id, None)
+            assert rebuilt is not None
+            nodes = rebuilt
+            self.assertEqual(
+                sibling_ids(nodes, layer.id), [hi_shape.id, lo_shape.id]
+            )
+            regenerate_vector_layer_full(catalog, nodes, layer.id)
+            top_after: float = sample_height(catalog, updated, 0.5, 0.5)
+            self.assertAlmostEqual(top_after, 3.0, places=1)
 
 
 if __name__ == "__main__":

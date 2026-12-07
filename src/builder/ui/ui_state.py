@@ -27,6 +27,16 @@ class HeightfieldSizeDraft:
     size_z: float
 
 
+@dataclass(frozen=True)
+class VectorShapePlacePending:
+    """add-shape waiting for a work-plane click"""
+
+    layer_id: str
+    kind: str
+    road: bool = False
+    label: str = ""
+
+
 @dataclass
 class UiState:
     """status text and panel visibility for the shell UI"""
@@ -53,6 +63,8 @@ class UiState:
     outliner_scroll: float = 0.0
     # ids of collapsed outliner groups; not persisted with the scene
     outliner_collapsed: set[str] = field(default_factory=set)
+    # vector shapes already given a default collapsed state this session
+    outliner_defaulted: set[str] = field(default_factory=set)
     # titles of collapsed inspector param groups; Distribution starts open
     inspector_collapsed: set[str] = field(
         default_factory=lambda: {
@@ -68,6 +80,13 @@ class UiState:
     # last outliner row clicked and when, for double-click-to-rename detection
     outliner_click_id: str = ""
     outliner_click_time: float = 0.0
+    # vector_shape row drag-reorder among same-parent siblings
+    outliner_drag_id: str | None = None
+    outliner_drag_moved: bool = False
+    outliner_drag_press_y: float = 0.0
+    # insert-before target among siblings; none means append after last sibling
+    outliner_drop_before_id: str | None = None
+    outliner_drop_valid: bool = False
     focus: FieldId | None = None
     edit: TextEdit | None = None
     file_browser: FileBrowserState | None = None
@@ -94,6 +113,8 @@ class UiState:
     road_select_shorter_than_m: float = 2.0
     # staged heightfield size until Apply size is pressed
     heightfield_size_draft: HeightfieldSizeDraft | None = None
+    # add vector shape: click work plane to place
+    vector_shape_place: VectorShapePlacePending | None = None
 
     def toggle_side_panel(self) -> None:
         """show or hide the tools tab"""
@@ -129,6 +150,10 @@ class UiState:
         """discard in-progress text editing"""
         self.focus = None
         self.edit = None
+
+    def clear_vector_shape_place(self) -> None:
+        """cancel pending click-to-place for a new vector shape"""
+        self.vector_shape_place = None
 
     def clear_road_polyline_selection(self) -> None:
         """clear compact road polyline / endpoint picks"""

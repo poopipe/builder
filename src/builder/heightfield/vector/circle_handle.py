@@ -13,7 +13,6 @@ from pyray import (
     Vector3,
     get_ray_collision_box,
     matrix_invert,
-    vector3_distance,
     vector3_transform,
 )
 
@@ -26,11 +25,7 @@ from builder.heightfield.vector.coords import (
     vector_layer_plane_y,
     vector_point_xz,
 )
-from builder.heightfield.vector.overlay_scale import (
-    overlay_line_pixels,
-    overlay_radius_for_camera,
-    point_cube_size_for_line_radius,
-)
+from builder.heightfield.vector.overlay_scale import cube_size_at_hf_local
 from builder.heightfield.vector.rasterize import (
     find_heightfield_group_for_descendant,
     find_vector_layer_ancestor,
@@ -38,7 +33,7 @@ from builder.heightfield.vector.rasterize import (
 from builder.scene.bounds import transform_bounding_box
 from builder.scene.scene import Scene
 from builder.scene.scene_types import Node
-from builder.scene.transforms import matrix_translation, world_matrix
+from builder.scene.transforms import world_matrix
 
 
 @dataclass
@@ -120,13 +115,8 @@ def pick_circle_radius_handle(
     rim_z: float
     rim_x, rim_z = circle_rim_local_xz(cx, cz, radius)
     hf_world: Matrix = world_matrix(nodes, hf_id)
-    distance: float = vector3_distance(
-        camera.position, matrix_translation(hf_world)
-    )
-    cube_size: float = point_cube_size_for_line_radius(
-        overlay_radius_for_camera(
-            camera, distance, viewport_height_px, overlay_line_pixels
-        )
+    cube_size: float = cube_size_at_hf_local(
+        camera, hf_world, rim_x, plane_y, rim_z, viewport_height_px
     )
     half: float = cube_size * 0.5
     local_bounds: BoundingBox = BoundingBox(

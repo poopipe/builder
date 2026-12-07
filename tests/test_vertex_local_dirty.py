@@ -20,7 +20,10 @@ from builder.heightfield.paint import (
     tick_deferred_gpu_flush,
     touch_heightmap_buffer,
 )
-from builder.heightfield.vector.edit import append_vector_sculpt_edit_layer
+from builder.heightfield.vector.edit import (
+    add_vector_shape,
+    append_vector_sculpt_edit_layer,
+)
 from builder.heightfield.vector.circle import CircleShapeParams
 from builder.heightfield.vector.polyline import PolylineShapeParams
 from builder.heightfield.vector.rasterize import (
@@ -60,6 +63,8 @@ class TestVertexLocalDirty(unittest.TestCase):
                 cache_dir=Path(tmp),
                 default_shape_kind="polyline",
             )
+            layer0 = next(n for n in new_nodes if n.vector_layer is not None)
+            new_nodes = [*new_nodes, *add_vector_shape(layer0.id, "polyline")]
             nodes: dict[str, Node] = {
                 hf_id: Node(
                     id=hf_id,
@@ -168,6 +173,8 @@ class TestExpandDirtyNoGrow(unittest.TestCase):
                 cache_dir=Path(tmp),
                 default_shape_kind="circle",
             )
+            layer0 = next(n for n in new_nodes if n.vector_layer is not None)
+            new_nodes = [*new_nodes, *add_vector_shape(layer0.id, "circle")]
             nodes: dict[str, Node] = {
                 hf_id: Node(
                     id=hf_id,

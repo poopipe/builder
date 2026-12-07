@@ -13,6 +13,9 @@ from builder.scene.transforms import world_matrix
 # match vector overlay point cubes
 work_plane_point_color: Color = Color(255, 220, 80, 255)
 work_plane_point_selected_color: Color = Color(255, 140, 40, 255)
+# bezier handle cubes (distinct from path points)
+work_plane_handle_color: Color = Color(180, 120, 255, 255)
+work_plane_handle_selected_color: Color = Color(230, 170, 255, 255)
 
 
 def draw_work_plane_point(
@@ -22,11 +25,22 @@ def draw_work_plane_point(
     cube_size: float,
     *,
     selected: bool,
+    handle: bool = False,
 ) -> None:
-    """draw one point cube on a work plane"""
-    color: Color = (
-        work_plane_point_selected_color if selected else work_plane_point_color
-    )
+    """draw one point or handle cube on a work plane"""
+    color: Color
+    if handle:
+        color = (
+            work_plane_handle_selected_color
+            if selected
+            else work_plane_handle_color
+        )
+    else:
+        color = (
+            work_plane_point_selected_color
+            if selected
+            else work_plane_point_color
+        )
     draw_cube(
         Vector3(x, plane_y, z),
         cube_size,

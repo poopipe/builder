@@ -27,15 +27,21 @@ from builder.heightfield.vector.coords import (
     vector_layer_is_road,
     vector_point_belongs_to_road,
 )
-from builder.heightfield.vector.edit import append_polyline_point
+from builder.heightfield.vector.edit import (
+    append_polyline_point,
+    convert_vector_shape_to_polyline,
+    duplicate_vector_shape,
+)
 from builder.heightfield.vector.polyline import PolylineShapeParams
 from builder.heightfield.vector.rasterize import (
     dirty_aabb_for_vector_nodes,
     find_heightfield_group_for_descendant,
     find_vector_layer_ancestor,
     find_vector_shape_ancestor,
+    regenerate_vector_layer_full,
     regenerate_vectors_touching,
 )
+from builder.scene.order import sibling_ids
 from builder.heightfield.vector.registry import get_vector_shape_spec
 from builder.heightfield.vector.stamp import (
     is_absolute_flatten_brush,
@@ -482,6 +488,135 @@ def update_vector_shape_inspector(
         )
     )
     y += row_h + ui_button_gap
+
+    def duplicate_shape() -> None:
+        ui.clear_focus()
+        clones: list[Node] | None = duplicate_vector_shape(
+            scene.nodes, shape_node.id
+        )
+        if clones is None or not clones:
+            return
+        new_root_id: str = clones[0].id
+        scene.add_nodes(clones)
+        scene.set_selection([new_root_id])
+        regenerate_vectors_touching(
+            catalog,
+            scene.nodes,
+            [new_root_id],
+            defer_gpu=False,
+            heightfield_gpu=heightfield_gpu,
+        )
+        ui.status = "Duplicated shape"
+
+    buttons.append(
+        Button(
+            label="Duplicate",
+            on_click=duplicate_shape,
+            rect=Rectangle(x, y, inner_w, row_h),
+        )
+    )
+    y += row_h + ui_button_gap
+
+    if recipe.kind in ("circle", "rectangle"):
+
+        def convert_to_polyline() -> None:
+            ui.clear_focus()
+            converted = convert_vector_shape_to_polyline(
+                scene.nodes, shape_node.id
+            )
+            if converted is None:
+                return
+            new_recipe: VectorShapeRecipe
+            remove_ids: list[str]
+            add_nodes: list[Node]
+            new_recipe, remove_ids, add_nodes = converted
+            live: Node | None = scene.nodes.get(shape_node.id)
+            if live is None or live.vector_shape is None:
+                return
+            scene.set_node(replace(live, vector_shape=new_recipe))
+            if remove_ids:
+                scene.remove_nodes(remove_ids)
+            scene.add_nodes(add_nodes)
+            scene.set_selection([shape_node.id])
+            regenerate_vectors_touching(
+                catalog,
+                scene.nodes,
+                [shape_node.id],
+                defer_gpu=False,
+                heightfield_gpu=heightfield_gpu,
+            )
+            ui.status = "Converted to polyline"
+
+        buttons.append(
+            Button(
+                label="To polyline",
+                on_click=convert_to_polyline,
+                rect=Rectangle(x, y, inner_w, row_h),
+            )
+        )
+        y += row_h + ui_button_gap
+
+    layer_id_for_order: str | None = find_vector_layer_ancestor(
+        scene.nodes, shape_node.id
+    )
+    shape_is_sole_selection: bool = (
+        len(scene.selected_ids) == 1
+        and scene.selected_ids[0] == shape_node.id
+    )
+    if (
+        shape_is_sole_selection
+        and layer_id_for_order is not None
+        and shape_node.parent_id == layer_id_for_order
+    ):
+        shape_siblings: list[str] = sibling_ids(
+            scene.nodes, layer_id_for_order
+        )
+        shape_index: int = (
+            shape_siblings.index(shape_node.id)
+            if shape_node.id in shape_siblings
+            else -1
+        )
+
+        def move_shape_up() -> None:
+            ui.clear_focus()
+            if shape_index <= 0:
+                return
+            if not scene.reorder_sibling(shape_node.id, -1):
+                return
+            regenerate_vector_layer_full(
+                catalog,
+                scene.nodes,
+                layer_id_for_order,
+                defer_gpu=False,
+                heightfield_gpu=heightfield_gpu,
+            )
+            ui.status = "Moved shape up"
+
+        def move_shape_down() -> None:
+            ui.clear_focus()
+            if shape_index < 0 or shape_index >= len(shape_siblings) - 1:
+                return
+            if not scene.reorder_sibling(shape_node.id, 1):
+                return
+            regenerate_vector_layer_full(
+                catalog,
+                scene.nodes,
+                layer_id_for_order,
+                defer_gpu=False,
+                heightfield_gpu=heightfield_gpu,
+            )
+            ui.status = "Moved shape down"
+
+        up_rect: Rectangle = Rectangle(x, y, step_w, row_h)
+        down_rect: Rectangle = Rectangle(
+            x + step_w + ui_button_gap, y, step_w, row_h
+        )
+        buttons.append(Button(label="^", on_click=move_shape_up, rect=up_rect))
+        buttons.append(
+            Button(label="v", on_click=move_shape_down, rect=down_rect)
+        )
+        y += row_h + ui_button_gap
+
     if not road:
         buttons.append(
             Button(

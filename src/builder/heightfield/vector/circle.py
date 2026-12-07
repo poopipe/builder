@@ -25,7 +25,7 @@ class CircleShapeParams:
     """kind-specific params for circle"""
 
     radius: FloatParam = FloatParam(
-        8.0, label="Radius", step=0.5, minimum=0.1
+        10.0, label="Radius", step=0.5, minimum=0.1
     )
 
 

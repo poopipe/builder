@@ -22,7 +22,7 @@ from builder.heightfield.road_sections.road_sections_types import (
 )
 from builder.heightfield.vector.circle_handle import ray_hit_hf_plane_xz
 from builder.heightfield.vector.coords import ordered_child_nodes
-from builder.heightfield.road_sections.vertex_handle import vertex_pick_radius
+from builder.heightfield.road_sections.vertex_handle import vertex_pick_radius_at
 from builder.heightfield.vector.overlay_scale import (
     overlay_line_pixels,
     overlay_radius_for_camera,
@@ -237,7 +237,6 @@ def pick_nearest_road_polyline(
             camera, distance_to_hf, viewport_height_px, overlay_line_pixels
         )
         pick_radius: float = max(line_radius * 3.0, 1.0)
-        vertex_radius: float = vertex_pick_radius(line_radius)
         translation: Vector3 = matrix_translation(hf_world)
         ray_dist: float = vector3_distance(
             camera.position,
@@ -250,23 +249,39 @@ def pick_nearest_road_polyline(
         polyline: RoadPolyline
         for polyline in group.polylines:
             dist_xz: float = polyline_distance_xz(px, pz, polyline)
-            vertex: RoadEndpointRef | None = nearest_vertex_ref(
-                px, pz, polyline, vertex_radius
-            )
-            if vertex is not None:
-                vx: float
-                vz: float
-                vx, vz = polyline.points[vertex.vertex_index]
+            vertex: RoadEndpointRef | None = None
+            best_vert_for_line: float = float("inf")
+            vertex_index: int
+            for vertex_index, (vx, vz) in enumerate(polyline.points):
+                vertex_radius: float = vertex_pick_radius_at(
+                    camera,
+                    hf_world,
+                    vx,
+                    plane_y,
+                    vz,
+                    viewport_height_px,
+                )
                 vert_xz: float = hypot(px - vx, pz - vz)
+                if vert_xz > vertex_radius:
+                    continue
+                if vert_xz < best_vert_for_line:
+                    best_vert_for_line = vert_xz
+                    vertex = RoadEndpointRef(
+                        polyline_id=polyline.id, vertex_index=vertex_index
+                    )
+            if vertex is not None:
                 if vertex_hit_is_better(
-                    vert_xz, dist_xz, best_vertex_xz, best_vertex_body_xz
+                    best_vert_for_line,
+                    dist_xz,
+                    best_vertex_xz,
+                    best_vertex_body_xz,
                 ):
-                    best_vertex_xz = vert_xz
+                    best_vertex_xz = best_vert_for_line
                     best_vertex_body_xz = dist_xz
                     best_vertex = RoadPolylinePickHit(
                         usage_group_id=usage.id,
                         polyline_id=polyline.id,
-                        distance=ray_dist + vert_xz,
+                        distance=ray_dist + best_vert_for_line,
                         endpoint=vertex,
                     )
             if dist_xz > pick_radius:

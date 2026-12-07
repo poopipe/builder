@@ -1372,3 +1372,52 @@ def regenerate_vectors_touching(
             defer_gpu=defer_gpu,
             heightfield_gpu=heightfield_gpu,
         )
+
+
+def regenerate_vector_layer_full(
+    catalog: HeightmapCatalog,
+    nodes: dict[str, Node],
+    layer_node_id: str,
+    *,
+    defer_gpu: bool = False,
+    heightfield_gpu: object | None = None,
+    road_parts: RoadPartsCatalog | None = None,
+) -> None:
+    """clear and restamp one vector layer in current child order"""
+    from builder.heightfield.dependent_restamp import (
+        edit_layer_index_for_source_node,
+        restamp_absolute_layers_above,
+    )
+
+    hf_id: str | None = find_heightfield_group_for_descendant(
+        nodes, layer_node_id
+    )
+    if hf_id is None:
+        return
+    regenerate_vector_layer_for_node(
+        catalog,
+        nodes,
+        hf_id,
+        layer_node_id,
+        dirty_world_aabb=None,
+        defer_gpu=defer_gpu,
+        heightfield_gpu=heightfield_gpu,
+    )
+    group: Node | None = nodes.get(hf_id)
+    if group is None or group.heightfield is None:
+        return
+    changed_index: int | None = edit_layer_index_for_source_node(
+        group.heightfield, layer_node_id
+    )
+    if changed_index is None:
+        return
+    restamp_absolute_layers_above(
+        catalog,
+        nodes,
+        hf_id,
+        changed_index,
+        None,
+        road_parts=road_parts,
+        defer_gpu=defer_gpu,
+        heightfield_gpu=heightfield_gpu,
+    )
