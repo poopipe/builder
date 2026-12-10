@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import array
 from pathlib import Path
 
 from builder.commands.command_context import CommandContext
 from builder.commands.commands_types import Command, CommandEntry, CommandItem
 from builder.heightfield.asc_height_decode import AscImportHints, asc_import_hints
 from builder.heightfield.fbx_export import export_heightfield_fbx
-from builder.heightfield.height_export import export_composited_height
+from builder.heightfield.gpu.height_readback import (
+    composited_height_buffer_from_gpu,
+    layout_heights_from_metres_buffer,
+)
+from builder.heightfield.gpu.heightfield_gpu import HeightfieldGpuState
+from builder.heightfield.height_export import write_composited_height_buffer
 from builder.heightfield.heightfield_types import (
     CatalogHeightSource,
     HeightBlendMode,
     HeightEditLayer,
     Heightfield,
+    HeightfieldLayout,
+    heightfield_layout,
     normalize_heightfield,
 )
 from builder.heightfield.heightmap_catalog import (
@@ -350,12 +358,18 @@ def apply_export_heightmap_path(context: CommandContext, path: Path) -> None:
         context.ui.status = "Heightfield no longer available"
         return
     export_path: Path = path.resolve()
+    gpu: HeightfieldGpuState | None = context.scene.heightfield_gpu
+    if gpu is None:
+        context.ui.status = "Export failed: heightfield GPU unavailable"
+        return
     try:
-        buffer: HeightmapBuffer = export_composited_height(
+        buffer: HeightmapBuffer = composited_height_buffer_from_gpu(
+            gpu,
             context.application.heightmap_catalog,
+            group_id,
             group.heightfield,
-            export_path,
         )
+        write_composited_height_buffer(buffer, group.heightfield, export_path)
     except (OSError, RuntimeError, ValueError) as exc:
         log_exception("export heightmap failed", exc)
         context.ui.status = f"Export failed: {exc}"
@@ -385,11 +399,26 @@ def apply_export_heightfield_fbx_path(context: CommandContext, path: Path) -> No
         context.ui.status = "Heightfield no longer available"
         return
     export_path: Path = path.resolve()
+    gpu: HeightfieldGpuState | None = context.scene.heightfield_gpu
+    if gpu is None:
+        context.ui.status = "Export failed: heightfield GPU unavailable"
+        return
     try:
+        metres: HeightmapBuffer = composited_height_buffer_from_gpu(
+            gpu,
+            context.application.heightmap_catalog,
+            group_id,
+            group.heightfield,
+        )
+        layout: HeightfieldLayout = heightfield_layout(group.heightfield)
+        heights: array.array[float] = layout_heights_from_metres_buffer(
+            metres, layout.res_x, layout.res_z
+        )
         mesh_count: int = export_heightfield_fbx(
             context.application.heightmap_catalog,
             group.heightfield,
             export_path,
+            heights=heights,
         )
     except (OSError, RuntimeError, ValueError, FileNotFoundError) as exc:
         log_exception("export heightfield fbx failed", exc)

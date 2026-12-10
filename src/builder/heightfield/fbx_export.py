@@ -169,19 +169,30 @@ def export_heightfield_fbx(
     path: Path,
     *,
     ascii: bool = False,
+    heights: array.array[float] | None = None,
 ) -> int:
-    """write tiled heightfield meshes to path; returns mesh count"""
+    """write tiled heightfield meshes to path; returns mesh count
+
+    heights: optional precomposited layout grid (res_x * res_z); cpu fill if omitted
+    """
     layout: HeightfieldLayout = heightfield_layout(heightfield)
     if layout.tiles_x < 1 or layout.tiles_z < 1:
         raise ValueError("heightfield has no tiles to export")
-    heights: array.array[float] = composite_layout_heights(
-        catalog, heightfield, layout
-    )
+    layout_heights: array.array[float]
+    if heights is None:
+        layout_heights = composite_layout_heights(catalog, heightfield, layout)
+    else:
+        expected: int = layout.res_x * layout.res_z
+        if len(heights) != expected:
+            raise ValueError(
+                f"height grid length {len(heights)} != layout {expected}"
+            )
+        layout_heights = heights
     export_path: Path = path.resolve()
     export_path.parent.mkdir(parents=True, exist_ok=True)
     save_heightfield_fbx_via_bridge(
         export_path,
-        heights,
+        layout_heights,
         layout.res_x,
         layout.res_z,
         layout.tile_verts,

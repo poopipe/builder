@@ -244,13 +244,12 @@ def write_height_png_u16(
     )
 
 
-def export_composited_height(
-    catalog: HeightmapCatalog,
+def write_composited_height_buffer(
+    buffer: HeightmapBuffer,
     heightfield: Heightfield,
     path: Path,
-) -> HeightmapBuffer:
-    """composite enabled layers and write .asc or .png by path suffix"""
-    buffer: HeightmapBuffer = composite_height_buffer(catalog, heightfield)
+) -> None:
+    """write a precomposited metres buffer to .asc or .png by path suffix"""
     size_x: float = float(heightfield.size_x.value)
     size_z: float = float(heightfield.size_z.value)
     origin_x: float = float(heightfield.origin_x.value)
@@ -277,4 +276,14 @@ def export_composited_height(
             )
         case _:
             raise ValueError(f"unsupported height export suffix {suffix!r}")
+
+
+def export_composited_height(
+    catalog: HeightmapCatalog,
+    heightfield: Heightfield,
+    path: Path,
+) -> HeightmapBuffer:
+    """composite enabled layers on cpu and write .asc or .png by path suffix"""
+    buffer: HeightmapBuffer = composite_height_buffer(catalog, heightfield)
+    write_composited_height_buffer(buffer, heightfield, path)
     return buffer
