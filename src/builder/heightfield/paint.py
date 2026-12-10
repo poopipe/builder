@@ -65,22 +65,19 @@ def record_paint_dirty(
     )
 
 
-def replace_heightmap_buffer(
+def install_heightmap_buffer(
     catalog: HeightmapCatalog,
     heightmap_id: HeightmapId,
-    width: int,
-    height: int,
-    samples: list[float],
+    buffer: HeightmapBuffer,
 ) -> HeightmapBuffer:
-    """replace the cpu buffer and bump paint revision"""
-    buffer: HeightmapBuffer = heightmap_buffer_from_samples(width, height, samples)
+    """install a ready cpu buffer and bump paint revision (full dirty)"""
     catalog.buffers[heightmap_id] = buffer
     bump_paint_revision(catalog, heightmap_id)
     record_paint_dirty(catalog, heightmap_id, None)
     asset: HeightmapAsset | None = catalog.entries.get(heightmap_id)
     if asset is not None and (
-        asset.width != width
-        or asset.height != height
+        asset.width != buffer.width
+        or asset.height != buffer.height
         or asset.sample_type is not HeightSampleType.f32
     ):
         catalog.entries[heightmap_id] = HeightmapAsset(
@@ -89,10 +86,25 @@ def replace_heightmap_buffer(
             source_path=asset.source_path,
             cache_path=asset.cache_path,
             sample_type=HeightSampleType.f32,
-            width=width,
-            height=height,
+            width=buffer.width,
+            height=buffer.height,
         )
     return buffer
+
+
+def replace_heightmap_buffer(
+    catalog: HeightmapCatalog,
+    heightmap_id: HeightmapId,
+    width: int,
+    height: int,
+    samples: list[float],
+) -> HeightmapBuffer:
+    """replace the cpu buffer from dense samples and bump paint revision"""
+    return install_heightmap_buffer(
+        catalog,
+        heightmap_id,
+        heightmap_buffer_from_samples(width, height, samples),
+    )
 
 
 def arm_deferred_gpu_flush(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 from pyray import (
@@ -54,6 +55,7 @@ from builder.heightfield.road_sections.place import (
     drop_placements,
     place_polylines,
     regenerate_road_piece_children,
+    refresh_placements_for_polylines,
 )
 from builder.heightfield.road_sections.road_sections_types import (
     RoadEndpointRef,
@@ -415,8 +417,13 @@ def apply_usage_group_edit(
     usage_node: Node,
     group: RoadUsageGroupRecipe,
     action: str,
+    *,
+    polyline_ids: Sequence[str] | None = None,
 ) -> None:
-    """write a mutated usage group back into the scene"""
+    """write a mutated usage group back into the scene
+
+    polyline_ids scopes piece mesh regen; None rebuilds the whole usage group
+    """
     road_parts: RoadPartsCatalog = context.application.road_parts
     heightmap_catalog: HeightmapCatalog = context.application.heightmap_catalog
     run_command(
@@ -432,6 +439,7 @@ def apply_usage_group_edit(
         register_mesh=context.scene.register_mesh,
         shader=context.scene.mesh_shader(),
         heightmap_catalog=heightmap_catalog,
+        polyline_ids=polyline_ids,
     )
     # skip full-layer ribbon rebuild on place/edit when flatten is off
     if group.ribbon_flatten or action == "ribbon_flatten":
@@ -654,7 +662,12 @@ def update_road_sections_panel(
         )
         y += row_h + ui_button_gap
 
-    def apply_edit(updated: RoadUsageGroupRecipe, action: str) -> None:
+    def apply_edit(
+        updated: RoadUsageGroupRecipe,
+        action: str,
+        *,
+        polyline_ids: Sequence[str] | None = None,
+    ) -> None:
         if usage_node is None:
             return
         apply_usage_group_edit(
@@ -664,6 +677,7 @@ def update_road_sections_panel(
             usage_node,
             updated,
             action,
+            polyline_ids=polyline_ids,
         )
 
     def delete_selected() -> None:
@@ -676,7 +690,11 @@ def update_road_sections_panel(
         except ValueError as exc:
             ui.status = str(exc)
             return
-        apply_edit(updated, "delete_polylines")
+        apply_edit(
+            updated,
+            "delete_polylines",
+            polyline_ids=list(ui.road_polyline_ids),
+        )
 
     def simplify_selected() -> None:
         if usage_node is None or usage_node.road_usage_group is None:
@@ -690,7 +708,11 @@ def update_road_sections_panel(
         except ValueError as exc:
             ui.status = str(exc)
             return
-        apply_edit(updated, "simplify_polylines")
+        apply_edit(
+            updated,
+            "simplify_polylines",
+            polyline_ids=list(ui.road_polyline_ids),
+        )
 
     def merge_selected() -> None:
         if usage_node is None or usage_node.road_usage_group is None:
@@ -702,7 +724,11 @@ def update_road_sections_panel(
         except ValueError as exc:
             ui.status = str(exc)
             return
-        apply_edit(updated, "merge_polylines")
+        # drop meshes for consumed lines and rebuild merged results
+        merge_scope: list[str] = list(
+            dict.fromkeys([*ui.road_polyline_ids, *result_ids])
+        )
+        apply_edit(updated, "merge_polylines", polyline_ids=merge_scope)
         ui.road_polyline_usage_group_id = usage_node.id
         ui.road_polyline_ids = list(result_ids)
         ui.road_endpoints.clear()
@@ -726,7 +752,9 @@ def update_road_sections_panel(
             ui.status = str(exc)
             return
         bridge_id: str = updated.polylines[-1].id
-        apply_edit(updated, "bridge_endpoints")
+        apply_edit(
+            updated, "bridge_endpoints", polyline_ids=[bridge_id]
+        )
         ui.road_polyline_usage_group_id = usage_node.id
         ui.road_polyline_ids = [bridge_id]
         ui.road_endpoints.clear()
@@ -738,17 +766,20 @@ def update_road_sections_panel(
             ui.status = "Select one interior vertex to split"
             return
         endpoint: RoadEndpointRef = ui.road_endpoints[0]
+        source_group: RoadUsageGroupRecipe = usage_node.road_usage_group
+        was_placed: bool = any(
+            placement.polyline_id == endpoint.polyline_id
+            for placement in source_group.placements
+        )
         try:
             updated = split_polyline_at_vertex(
-                usage_node.road_usage_group,
+                source_group,
                 endpoint.polyline_id,
                 endpoint.vertex_index,
             )
         except ValueError as exc:
             ui.status = str(exc)
             return
-        apply_edit(updated, "split_polyline")
-        ui.road_polyline_usage_group_id = usage_node.id
         # left keeps original id; right is the new neighbor after it
         right_id: str | None = None
         polyline: RoadPolyline
@@ -758,11 +789,20 @@ def update_road_sections_panel(
             if index + 1 < len(updated.polylines):
                 right_id = updated.polylines[index + 1].id
             break
-        ui.road_polyline_ids = (
+        half_ids: list[str] = (
             [endpoint.polyline_id, right_id]
             if right_id is not None
             else [endpoint.polyline_id]
         )
+        updated = refresh_placements_for_polylines(
+            updated,
+            half_ids,
+            road_parts,
+            previously_placed=was_placed,
+        )
+        apply_edit(updated, "split_polyline", polyline_ids=half_ids)
+        ui.road_polyline_usage_group_id = usage_node.id
+        ui.road_polyline_ids = half_ids
         ui.road_endpoints.clear()
 
     def insert_point() -> None:
@@ -771,16 +811,30 @@ def update_road_sections_panel(
         if len(ui.road_endpoints) != 2:
             ui.status = "Select two vertices on the same polyline"
             return
+        source_group = usage_node.road_usage_group
+        polyline_id: str = ui.road_endpoints[0].polyline_id
+        was_placed: bool = any(
+            placement.polyline_id == polyline_id
+            for placement in source_group.placements
+        )
         try:
             updated, new_ref = insert_vertex_between(
-                usage_node.road_usage_group,
+                source_group,
                 ui.road_endpoints[0],
                 ui.road_endpoints[1],
             )
         except ValueError as exc:
             ui.status = str(exc)
             return
-        apply_edit(updated, "insert_vertex")
+        updated = refresh_placements_for_polylines(
+            updated,
+            [new_ref.polyline_id],
+            road_parts,
+            previously_placed=was_placed,
+        )
+        apply_edit(
+            updated, "insert_vertex", polyline_ids=[new_ref.polyline_id]
+        )
         ui.road_polyline_usage_group_id = usage_node.id
         ui.road_polyline_ids = [new_ref.polyline_id]
         ui.road_endpoints = [new_ref]
@@ -799,7 +853,11 @@ def update_road_sections_panel(
         except ValueError as exc:
             ui.status = str(exc)
             return
-        apply_edit(updated, "place_road_pieces")
+        apply_edit(
+            updated,
+            "place_road_pieces",
+            polyline_ids=list(ui.road_polyline_ids),
+        )
         selected: set[str] = set(ui.road_polyline_ids)
         placed_count: int = sum(
             1
@@ -816,7 +874,11 @@ def update_road_sections_panel(
         updated = drop_placements(
             usage_node.road_usage_group, ui.road_polyline_ids
         )
-        apply_edit(updated, "clear_road_pieces")
+        apply_edit(
+            updated,
+            "clear_road_pieces",
+            polyline_ids=list(ui.road_polyline_ids),
+        )
 
     def report_selected_fit() -> None:
         if (

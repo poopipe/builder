@@ -373,8 +373,9 @@ def set_selected_layer_float(
         return
     layers: list[HeightEditLayer] = list(heightfield.edit_layers)
     layers[layer_index] = apply_layer_float(layers[layer_index], field, value)
+    # amp/opacity/uv are compose-only; keep baked vector rasters
     set_heightfield_edit_layers(
-        context, ui, group_id, heightfield, tuple(layers)
+        context, ui, group_id, heightfield, tuple(layers), restamp=False
     )
 
 
@@ -523,19 +524,25 @@ def update_height_layers_panel(
     y = list_rect.y + list_rect.height + ui_button_gap
 
     def replace_layers(new_layers: tuple[HeightEditLayer, ...]) -> None:
+        # remove/reorder/blend: recipe only; existing vector heightmaps stay valid
         set_heightfield_edit_layers(
             context,
             ui,
             group_id,
             heightfield,
             new_layers,
+            restamp=False,
         )
 
-    def commit_heightfield(updated: Heightfield) -> None:
+    def commit_heightfield(
+        updated: Heightfield, *, restamp_vectors: bool = True
+    ) -> None:
         run_command(
             context,
             cmd_set_heightfield,
-            SetHeightfieldRecipe(group_id, updated),
+            SetHeightfieldRecipe(
+                group_id, updated, restamp_vectors=restamp_vectors
+            ),
         )
 
     def commit_added_nodes(new_nodes: list[Node]) -> None:
@@ -553,7 +560,8 @@ def update_height_layers_panel(
         updated: Heightfield = append_paint_edit_layer(
             catalog, heightfield, cache_dir=cache_dir
         )
-        commit_heightfield(updated)
+        # blank paint/sculpt buffers; existing vector heightmaps stay valid
+        commit_heightfield(updated, restamp_vectors=False)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added paint layer"
 
@@ -565,7 +573,7 @@ def update_height_layers_panel(
         updated = append_sculpt_edit_layer(
             catalog, heightfield, cache_dir=cache_dir
         )
-        commit_heightfield(updated)
+        commit_heightfield(updated, restamp_vectors=False)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added sculpt layer"
 
@@ -581,7 +589,7 @@ def update_height_layers_panel(
             cache_dir=cache_dir,
         )
         commit_added_nodes(new_nodes)
-        commit_heightfield(updated)
+        commit_heightfield(updated, restamp_vectors=False)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added vector layer"
 
@@ -599,7 +607,7 @@ def update_height_layers_panel(
             cache_dir=cache_dir,
         )
         commit_added_nodes(new_nodes)
-        commit_heightfield(updated)
+        commit_heightfield(updated, restamp_vectors=False)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added vector sculpt layer"
 
@@ -617,7 +625,7 @@ def update_height_layers_panel(
             cache_dir=cache_dir,
         )
         commit_added_nodes(new_nodes)
-        commit_heightfield(updated)
+        commit_heightfield(updated, restamp_vectors=False)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added road layer"
 
@@ -635,7 +643,7 @@ def update_height_layers_panel(
             cache_dir=cache_dir,
         )
         commit_added_nodes(new_nodes)
-        commit_heightfield(updated)
+        commit_heightfield(updated, restamp_vectors=False)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added road sections layer"
 
@@ -1021,6 +1029,12 @@ def update_height_layers_panel(
                 if current_mode is SculptHeightMode.delta
                 else SculptHeightMode.delta
             )
+            from builder.heightfield.gpu.heightfield_gpu import HeightfieldGpuState
+
+            gpu: HeightfieldGpuState | None = context.scene.heightfield_gpu
+            if gpu is None:
+                ui.status = "Sculpt mode convert needs heightfield GPU"
+                return
             cache_dir = Path.cwd() / "heightmaps"
             updated = set_sculpt_layer_mode(
                 catalog,
@@ -1028,8 +1042,10 @@ def update_height_layers_panel(
                 selected_index,
                 next_mode,
                 cache_dir=cache_dir,
+                heightfield_gpu=gpu,
+                group_id=group_id,
             )
-            commit_heightfield(updated)
+            commit_heightfield(updated, restamp_vectors=False)
             ui.status = f"Sculpt mode: {next_mode.name}"
 
         buttons.append(
@@ -1364,6 +1380,21 @@ def update_height_layers_panel(
         new_layers, new_index = moved
         ui.height_layers_selected_index = new_index
         replace_layers(new_layers)
+        # additive vector / abs road bakes depend on underlay order
+        from builder.heightfield.dependent_restamp import (
+            restamp_absolute_layers_above,
+        )
+
+        restamp_absolute_layers_above(
+            catalog,
+            scene.nodes,
+            group_id,
+            min(selected_index, new_index) - 1,
+            None,
+            road_parts=context.application.road_parts,
+            defer_gpu=True,
+            heightfield_gpu=context.scene.heightfield_gpu,
+        )
 
     buttons.append(
         Button(

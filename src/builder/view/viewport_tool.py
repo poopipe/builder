@@ -36,6 +36,7 @@ class ViewportToolHost(Protocol):
         node_ids: list[str],
         *,
         road_parts: RoadPartsCatalog | None = None,
+        restamp: bool = True,
     ) -> None: ...
 
     def begin_road_vertex_edit_dirty(

@@ -1,4 +1,4 @@
-"""restamp absolute road layers that depend on underlay below them"""
+"""restamp underlay-dependent edit layers above a changed stack layer"""
 
 from __future__ import annotations
 
@@ -57,7 +57,11 @@ def restamp_absolute_layers_above(
     defer_gpu: bool = True,
     heightfield_gpu: object | None = None,
 ) -> None:
-    """dirty-restamp road abs layers strictly above a changed underlay layer"""
+    """dirty-restamp vector/road layers strictly above a changed underlay layer
+
+    additive vector sculpt/height and absolute road bakes both sample the stack
+    below; underlay edits must rebake them or deltas stay stale
+    """
     group: Node | None = nodes.get(heightfield_group_id)
     if group is None or group.heightfield is None:
         return
@@ -84,8 +88,10 @@ def restamp_absolute_layers_above(
                     dirty_world_aabb=dirty_world_aabb,
                     defer_gpu=defer_gpu,
                 )
-            case VectorRoadHeightSource(
-                layer_node_id=layer_node_id,
+            case (
+                VectorHeightSource(layer_node_id=layer_node_id)
+                | VectorSculptHeightSource(layer_node_id=layer_node_id)
+                | VectorRoadHeightSource(layer_node_id=layer_node_id)
             ):
                 from builder.heightfield.vector.rasterize import (
                     regenerate_vector_layer_for_node,

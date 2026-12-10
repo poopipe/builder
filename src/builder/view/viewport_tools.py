@@ -55,6 +55,7 @@ from builder.view.gizmo import (
     selection_pivot,
     selection_rotation,
     snap_vector_points_to_plane,
+    vector_layer_y_only_translate,
     vector_shape_rotate_pivot_and_axes,
 )
 from builder.view.gizmo_types import GizmoAxis, GizmoMode
@@ -322,6 +323,9 @@ class GizmoTool:
         if host.gizmo.drag is None:
             return
         dragged: list[str] = list(host.gizmo.drag.start_transforms.keys())
+        skip_vector_restamp: bool = vector_layer_y_only_translate(
+            host.nodes, host.gizmo.drag.start_transforms
+        )
         snap_vector_points_to_plane(host.nodes, dragged)
         end_gizmo_drag(host.gizmo)
         if not dragged:
@@ -333,7 +337,10 @@ class GizmoTool:
             heightmap_catalog=heightmap_catalog,
         )
         host.finish_vector_edit_dirty(
-            heightmap_catalog, dragged, road_parts=road_parts
+            heightmap_catalog,
+            dragged,
+            road_parts=road_parts,
+            restamp=not skip_vector_restamp,
         )
 
     def update(

@@ -591,7 +591,7 @@ class TestRoadPlacementRoundTrip(unittest.TestCase):
         self.assertEqual(decoded, group)
 
     def test_document_version_is_40(self) -> None:
-        self.assertEqual(scene_format_version, 41)
+        self.assertEqual(scene_format_version, 42)
         document = SceneDocument(
             version=scene_format_version,
             active_mesh_id=builtin_cube,

@@ -416,6 +416,26 @@ def dirty_aabb_for_vector_nodes(
                 dirty, shape_world_aabb(nodes, node, hf_id)
             )
             continue
+        if node.vector_layer is not None:
+            # layer gizmo edits: dirty is the union of child shape footprints
+            hf_layer: str | None = find_heightfield_group_for_descendant(
+                nodes, node_id
+            )
+            if hf_layer is None:
+                continue
+            child: Node
+            for child in ordered_child_nodes(nodes, node_id):
+                if child.vector_shape is None:
+                    continue
+                if not node_effectively_visible(nodes, child.id):
+                    continue
+                if child.id in seen_full_shapes:
+                    continue
+                seen_full_shapes.add(child.id)
+                dirty = union_aabb(
+                    dirty, shape_world_aabb(nodes, child, hf_layer)
+                )
+            continue
         shape_id: str | None = find_vector_shape_ancestor(nodes, node_id)
         if shape_id is None:
             continue

@@ -20,6 +20,7 @@ from pyray import (
 
 from builder.heightfield.brushes.brush_types import BrushStrokeContext
 from builder.heightfield.brushes.registry import default_brush_params, get_brush_spec
+from builder.heightfield.gpu.heightfield_gpu import HeightfieldGpuState
 from builder.heightfield.heightfield_types import (
     HeightEditLayer,
     Heightfield,
@@ -246,6 +247,7 @@ def apply_sculpt_stamp(
     intensity: float,
     *,
     cache_dir: Path | None = None,
+    heightfield_gpu: HeightfieldGpuState | None = None,
 ) -> Heightfield | None:
     """stamp the active brush at field uv; sculpt may return an updated recipe"""
     stroke.dirty_world_aabb = union_stroke_dirty(
@@ -286,6 +288,8 @@ def apply_sculpt_stamp(
                 intensity,
                 stroke.flatten_target,
                 cache_dir=cache_dir,
+                heightfield_gpu=heightfield_gpu,
+                group_id=stroke.group_id,
             )
             return updated
 

@@ -415,10 +415,9 @@ def apply_export_heightfield_fbx_path(context: CommandContext, path: Path) -> No
             metres, layout.res_x, layout.res_z
         )
         mesh_count: int = export_heightfield_fbx(
-            context.application.heightmap_catalog,
             group.heightfield,
             export_path,
-            heights=heights,
+            heights,
         )
     except (OSError, RuntimeError, ValueError, FileNotFoundError) as exc:
         log_exception("export heightfield fbx failed", exc)

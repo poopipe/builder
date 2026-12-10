@@ -346,7 +346,7 @@ class TestRoadSectionsImport(unittest.TestCase):
                 if node.road_usage_group is not None
             }
             self.assertEqual(usage_names, {"primary", "footway"})
-            self.assertEqual(scene_format_version, 41)
+            self.assertEqual(scene_format_version, 42)
             document: SceneDocument = SceneDocument(
                 version=scene_format_version,
                 active_mesh_id=builtin_cube,

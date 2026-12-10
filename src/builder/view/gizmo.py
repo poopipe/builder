@@ -204,6 +204,58 @@ def selection_is_vector_workplane_nodes(
     return True
 
 
+def transform_xz_rot_scale_equal(a: Transform, b: Transform) -> bool:
+    """true when translation xz, rotation, and scale match (ignore translation y)"""
+    eps: float = 1e-6
+    ta: Vector3 = a.translation
+    tb: Vector3 = b.translation
+    if abs(float(ta.x) - float(tb.x)) > eps:
+        return False
+    if abs(float(ta.z) - float(tb.z)) > eps:
+        return False
+    ra: Quaternion = a.rotation
+    rb: Quaternion = b.rotation
+    if (
+        abs(float(ra.x) - float(rb.x)) > eps
+        or abs(float(ra.y) - float(rb.y)) > eps
+        or abs(float(ra.z) - float(rb.z)) > eps
+        or abs(float(ra.w) - float(rb.w)) > eps
+    ):
+        return False
+    sa: Vector3 = a.scale
+    sb: Vector3 = b.scale
+    if (
+        abs(float(sa.x) - float(sb.x)) > eps
+        or abs(float(sa.y) - float(sb.y)) > eps
+        or abs(float(sa.z) - float(sb.z)) > eps
+    ):
+        return False
+    return True
+
+
+def vector_layer_y_only_translate(
+    scene: Scene, start_transforms: dict[str, Transform]
+) -> bool:
+    """true when every dragged id is a vector_layer and only translation.y changed
+
+    work-plane y moves do not change stamp xz / flatten_absolute targets
+    """
+    if not start_transforms:
+        return False
+    group_id: str
+    start: Transform
+    for group_id, start in start_transforms.items():
+        node: Node | None = scene.nodes.get(group_id)
+        if node is None or node.vector_layer is None:
+            return False
+        if not transform_xz_rot_scale_equal(start, node.transform):
+            return False
+        if abs(float(start.translation.y) - float(node.transform.translation.y)) < 1e-6:
+            # no y change either — not a y-only edit
+            return False
+    return True
+
+
 def vector_shape_ids_for_selection(
     scene: Scene, selected_ids: Sequence[str]
 ) -> list[str]:

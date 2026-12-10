@@ -23,6 +23,7 @@ from builder.commands.view import (
     cmd_focus_camera,
     cmd_toggle_grid,
     cmd_toggle_heightfield_wireframe,
+    cmd_toggle_heightfield_shade_mode,
     cmd_toggle_sea_plane,
 )
 from builder.heightfield.regenerate import selected_or_ancestor_heightfield_group
@@ -136,6 +137,7 @@ tools_panel_commands: tuple[CommandItem, ...] = (
     CommandEntry(cmd_unparent, None),
     CommandEntry(cmd_toggle_grid, None),
     CommandEntry(cmd_toggle_heightfield_wireframe, None),
+    CommandEntry(cmd_toggle_heightfield_shade_mode, None),
     CommandEntry(cmd_toggle_sea_plane, None),
     CommandEntry(cmd_focus_camera, None),
     *create_commands,

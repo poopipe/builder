@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import array
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,18 +11,17 @@ from builder.generators.param_types import EnumParam, FloatParam
 from builder.heightfield.fbx_export import (
     build_heightfield_export_meshes,
     build_tile_export_mesh_from_heights,
-    composite_layout_heights,
     export_heightfield_fbx,
     shared_tile_indices,
     tile_mesh_name,
 )
 from builder.heightfield.heightfield_types import (
     Heightfield,
+    HeightfieldLayout,
     VertexSpacing,
     heightfield_layout,
     normalize_heightfield,
 )
-from builder.heightfield.heightmap_catalog import HeightmapCatalog
 from builder.io.ufbx_bridge import default_dll_path, load_fbx_via_bridge
 
 
@@ -51,23 +51,32 @@ def two_tile_heightfield() -> Heightfield:
     )
 
 
+def flat_layout_heights(
+    layout: HeightfieldLayout, height: float
+) -> array.array[float]:
+    """constant metres grid for tests (no gpu / sample_height)"""
+    return array.array("f", [height] * (layout.res_x * layout.res_z))
+
+
 @unittest.skipUnless(
     default_dll_path().is_file(),
     "ufbx_bridge.dll missing; run ufbx_bridge\\build.cmd",
 )
 class TestHeightfieldFbxExport(unittest.TestCase):
     def test_one_tile_round_trip(self) -> None:
-        catalog: HeightmapCatalog = HeightmapCatalog()
         heightfield: Heightfield = one_tile_heightfield(42.0)
         layout = heightfield_layout(heightfield)
         self.assertEqual(layout.tiles_x, 1)
         self.assertEqual(layout.tiles_z, 1)
         tile_verts: int = layout.tile_verts
         expected_tris: int = (tile_verts - 1) * (tile_verts - 1) * 2
+        heights: array.array[float] = flat_layout_heights(layout, 42.0)
 
         with tempfile.TemporaryDirectory() as tmp:
             path: Path = Path(tmp) / "height.fbx"
-            mesh_count: int = export_heightfield_fbx(catalog, heightfield, path)
+            mesh_count: int = export_heightfield_fbx(
+                heightfield, path, heights
+            )
             self.assertEqual(mesh_count, 1)
             self.assertTrue(path.is_file())
             name, positions, normals, texcoords = load_fbx_via_bridge(path)
@@ -102,17 +111,17 @@ class TestHeightfieldFbxExport(unittest.TestCase):
         self.assertTrue(all(ny > 0.9 for ny in nys))
 
     def test_two_tile_mesh_names(self) -> None:
-        catalog: HeightmapCatalog = HeightmapCatalog()
         heightfield: Heightfield = two_tile_heightfield()
         layout = heightfield_layout(heightfield)
         self.assertEqual((layout.tiles_x, layout.tiles_z), (2, 1))
-        meshes = build_heightfield_export_meshes(catalog, heightfield)
+        heights: array.array[float] = flat_layout_heights(layout, 7.0)
+        meshes = build_heightfield_export_meshes(heights, heightfield)
         names: list[str] = [mesh.name for mesh in meshes]
         self.assertEqual(names, [tile_mesh_name(0, 0), tile_mesh_name(1, 0)])
 
         with tempfile.TemporaryDirectory() as tmp:
             path: Path = Path(tmp) / "tiles.fbx"
-            export_heightfield_fbx(catalog, heightfield, path)
+            export_heightfield_fbx(heightfield, path, heights)
             # bridge keeps densest mesh only; both tiles are equal size so either name ok
             name, _positions, _normals, texcoords = load_fbx_via_bridge(path)
 
@@ -124,10 +133,9 @@ class TestHeightfieldFbxExport(unittest.TestCase):
 
     def test_export_uv_u_flipped(self) -> None:
         """local -X (field u=0) exports as texcoord u=1"""
-        catalog: HeightmapCatalog = HeightmapCatalog()
         heightfield: Heightfield = one_tile_heightfield(1.0)
         layout = heightfield_layout(heightfield)
-        heights = composite_layout_heights(catalog, heightfield, layout)
+        heights = flat_layout_heights(layout, 1.0)
         mesh = build_tile_export_mesh_from_heights(
             heights, layout, 0, 0, shared_tile_indices(layout.tile_verts)
         )
@@ -140,14 +148,15 @@ class TestHeightfieldFbxExport(unittest.TestCase):
 
     def test_ascii_scene_structure(self) -> None:
         """Max-friendly graph: Heightfield root, distinct Model/Geometry, OO links"""
-        catalog: HeightmapCatalog = HeightmapCatalog()
         heightfield: Heightfield = one_tile_heightfield(1.0)
+        layout = heightfield_layout(heightfield)
+        heights = flat_layout_heights(layout, 1.0)
         model_name: str = tile_mesh_name(0, 0)
         geo_name: str = f"{model_name}_geo"
 
         with tempfile.TemporaryDirectory() as tmp:
             path: Path = Path(tmp) / "structure.fbx"
-            export_heightfield_fbx(catalog, heightfield, path, ascii=True)
+            export_heightfield_fbx(heightfield, path, heights, ascii=True)
             text: str = path.read_text(encoding="utf-8", errors="replace")
 
         self.assertIn('Model::Heightfield"', text)

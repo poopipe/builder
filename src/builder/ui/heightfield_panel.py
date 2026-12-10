@@ -252,7 +252,9 @@ def set_heightfield_albedo(
             context,
             cmd_set_heightfield,
             SetHeightfieldRecipe(
-                group_id, heightfield_with_albedo(heightfield, albedo_path)
+                group_id,
+                heightfield_with_albedo(heightfield, albedo_path),
+                restamp_vectors=False,
             ),
         )
         ui.status = (

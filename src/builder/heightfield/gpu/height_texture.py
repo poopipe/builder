@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import array
 from dataclasses import dataclass
 from typing import Any
 
@@ -78,6 +79,42 @@ def upload_height_texture(
     return HeightTexture(
         texture=texture,
         keep_alive=(data, image_cdata),
+        key=key,
+        height_scale=height_scale,
+        height_bias=height_bias,
+        owns_texture=True,
+    )
+
+
+def upload_height_texture_f32(
+    width: int,
+    height: int,
+    samples: array.array[float],
+    key: HeightTextureKey,
+    height_scale: float,
+    height_bias: float,
+) -> HeightTexture:
+    """upload packed f32 samples as an r32 texture without list boxing"""
+    if width < 1 or height < 1:
+        raise ValueError("height texture needs positive size")
+    if samples.typecode != "f":
+        raise ValueError("height texture f32 upload needs array('f')")
+    if len(samples) != width * height:
+        raise ValueError("height sample count does not match width*height")
+    data: Any = ffi.from_buffer(samples)
+    image_cdata: Any = ffi.new("Image *")
+    image_cdata.data = data
+    image_cdata.width = width
+    image_cdata.height = height
+    image_cdata.mipmaps = 1
+    image_cdata.format = int(PixelFormat.PIXELFORMAT_UNCOMPRESSED_R32)
+    image: Image = image_cdata[0]
+    texture: Texture = load_texture_from_image(image)
+    set_texture_filter(texture, TextureFilter.TEXTURE_FILTER_BILINEAR)
+    set_texture_wrap(texture, TextureWrap.TEXTURE_WRAP_CLAMP)
+    return HeightTexture(
+        texture=texture,
+        keep_alive=(samples, image_cdata),
         key=key,
         height_scale=height_scale,
         height_bias=height_bias,

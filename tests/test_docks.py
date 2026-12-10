@@ -59,12 +59,12 @@ class TestDockTabs(unittest.TestCase):
             meshes_panel_open=True,
             height_layers_panel_open=True,
             sculpt_panel_open=False,
-            content=RightDockContent(show_inspector=True, show_modifiers=True),
+            content=RightDockContent(show_properties=True, show_modifiers=True),
         )
         self.assertEqual(
             tabs,
             [
-                DockPanel.inspector,
+                DockPanel.properties,
                 DockPanel.modifiers,
                 DockPanel.meshes,
                 DockPanel.height_layers,
@@ -74,19 +74,19 @@ class TestDockTabs(unittest.TestCase):
     def test_resolve_keeps_current(self) -> None:
         available = [DockPanel.meshes, DockPanel.sculpt]
         self.assertEqual(
-            resolve_active_tab(DockPanel.sculpt, available, DockPanel.inspector),
+            resolve_active_tab(DockPanel.sculpt, available, DockPanel.properties),
             DockPanel.sculpt,
         )
 
     def test_resolve_prefers_when_missing(self) -> None:
-        available = [DockPanel.inspector, DockPanel.meshes]
+        available = [DockPanel.properties, DockPanel.meshes]
         self.assertEqual(
-            resolve_active_tab(DockPanel.sculpt, available, DockPanel.inspector),
-            DockPanel.inspector,
+            resolve_active_tab(DockPanel.sculpt, available, DockPanel.properties),
+            DockPanel.properties,
         )
 
     def test_resolve_empty(self) -> None:
-        self.assertIsNone(resolve_active_tab(DockPanel.meshes, [], DockPanel.inspector))
+        self.assertIsNone(resolve_active_tab(DockPanel.meshes, [], DockPanel.properties))
 
     def test_clamp_dock_width(self) -> None:
         self.assertEqual(clamp_dock_width(10.0), ui_dock_min_width)
@@ -95,7 +95,7 @@ class TestDockTabs(unittest.TestCase):
 
 class TestDockSceneRoundTrip(unittest.TestCase):
     def test_scene_format_is_37(self) -> None:
-        self.assertEqual(scene_format_version, 41)
+        self.assertEqual(scene_format_version, 42)
 
     def test_dock_fields_round_trip(self) -> None:
         document: SceneDocument = SceneDocument(

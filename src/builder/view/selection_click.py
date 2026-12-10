@@ -52,6 +52,7 @@ def apply_selection_click(
         camera,
         viewport_height_px,
         nodes.selected_ids,
+        ui.road_polyline_ids,
     )
     point_hit: VectorPointPickHit | None = pick_nearest_vector_point(
         nodes.nodes,

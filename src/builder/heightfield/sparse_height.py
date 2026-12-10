@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import array
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from math import floor
@@ -304,6 +305,118 @@ def dense_from_sparse(raster: SparseHeightRaster) -> list[float]:
             dst: int = (oy + ly) * raster.width + ox
             samples[dst : dst + tile_w] = tile[src : src + tile_w]
     return samples
+
+
+def dense_f32_from_sparse(raster: SparseHeightRaster) -> array.array[float]:
+    """packed f32 dense buffer for gpu upload (zeros + tile blit)"""
+    count: int = raster.width * raster.height
+    samples: array.array[float] = array.array("f", bytes(count * 4))
+    key: tuple[int, int]
+    tile: list[float]
+    ts: int = raster.tile_size
+    width: int = raster.width
+    for key, tile in raster.tiles.items():
+        px: int
+        py: int
+        px, py = key
+        ox: int = px * ts
+        oy: int = py * ts
+        tile_h: int = min(ts, raster.height - oy)
+        tile_w: int = min(ts, width - ox)
+        ly: int
+        for ly in range(tile_h):
+            src: int = ly * ts
+            dst: int = (oy + ly) * width + ox
+            samples[dst : dst + tile_w] = array.array(
+                "f", tile[src : src + tile_w]
+            )
+    return samples
+
+
+def sparse_from_coverage_masked_height(
+    height_f32: array.array[float],
+    coverage_f32: array.array[float],
+    width: int,
+    height: int,
+    eps: float,
+) -> tuple[SparseHeightRaster, SparseHeightRaster]:
+    """page absolute height only where coverage exceeds eps; page coverage sparsely"""
+    if width < 1 or height < 1:
+        raise ValueError("heightmap has no pixels")
+    expected: int = width * height
+    if len(height_f32) != expected or len(coverage_f32) != expected:
+        raise ValueError("heightmap sample count does not match width*height")
+    height_raster: SparseHeightRaster = SparseHeightRaster(
+        width=width, height=height
+    )
+    coverage_raster: SparseHeightRaster = SparseHeightRaster(
+        width=width, height=height
+    )
+    ts: int = height_raster.tile_size
+    h_min: float = 0.0
+    h_max: float = 0.0
+    h_first: bool = True
+    c_min: float = 0.0
+    c_max: float = 0.0
+    c_first: bool = True
+    py: int
+    for py in range(page_count(height, ts)):
+        oy: int = py * ts
+        tile_h: int = min(ts, height - oy)
+        px: int
+        for px in range(page_count(width, ts)):
+            ox: int = px * ts
+            tile_w: int = min(ts, width - ox)
+            cov_any: bool = False
+            ly: int
+            for ly in range(tile_h):
+                src: int = (oy + ly) * width + ox
+                value: float
+                for value in coverage_f32[src : src + tile_w]:
+                    if value > eps:
+                        cov_any = True
+                        break
+                if cov_any:
+                    break
+            if not cov_any:
+                continue
+            cov_tile: list[float] = empty_tile(ts)
+            height_tile: list[float] = empty_tile(ts)
+            for ly in range(tile_h):
+                src = (oy + ly) * width + ox
+                dst: int = ly * ts
+                cx: int
+                for cx in range(tile_w):
+                    cov: float = float(coverage_f32[src + cx])
+                    cov_tile[dst + cx] = cov
+                    if c_first:
+                        c_min = cov
+                        c_max = cov
+                        c_first = False
+                    elif cov < c_min:
+                        c_min = cov
+                    elif cov > c_max:
+                        c_max = cov
+                    if cov > eps:
+                        hval: float = float(height_f32[src + cx])
+                        height_tile[dst + cx] = hval
+                        if h_first:
+                            h_min = hval
+                            h_max = hval
+                            h_first = False
+                        elif hval < h_min:
+                            h_min = hval
+                        elif hval > h_max:
+                            h_max = hval
+            coverage_raster.tiles[(px, py)] = cov_tile
+            height_raster.tiles[(px, py)] = height_tile
+    if not c_first:
+        coverage_raster.sample_min = c_min
+        coverage_raster.sample_max = c_max
+    if not h_first:
+        height_raster.sample_min = h_min
+        height_raster.sample_max = h_max
+    return (height_raster, coverage_raster)
 
 
 def dense_region_from_sparse(

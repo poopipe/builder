@@ -46,7 +46,7 @@ from builder.io.scene_format import (
 )
 from builder.scene.scene import Scene
 from builder.scene.scene_types import Node, builtin_cube, transform_at
-from builder.ui.road_sections_inspector import selected_usage_group_node
+from builder.ui.road_sections_panel import selected_usage_group_node
 from builder.ui.ui_state import UiState
 from pyray import Vector3
 
@@ -72,7 +72,7 @@ def line(polyline_id: str, *points: tuple[float, float]) -> RoadPolyline:
 
 class TestRoadPolylineIds(unittest.TestCase):
     def test_scene_format_is_37(self) -> None:
-        self.assertEqual(scene_format_version, 41)
+        self.assertEqual(scene_format_version, 42)
 
     def test_polyline_json_round_trip(self) -> None:
         polyline: RoadPolyline = line("abc", (0.0, 0.0), (10.0, 0.0))
@@ -612,10 +612,10 @@ class TestRoadPolylineDocument(unittest.TestCase):
             nodes=(),
         )
         payload = document_to_json(document, {}, {}, {})
-        self.assertEqual(payload["version"], 40)
+        self.assertEqual(payload["version"], scene_format_version)
         decoded, warnings = document_from_json(payload)
         self.assertEqual(warnings, [])
-        self.assertEqual(decoded.version, 40)
+        self.assertEqual(decoded.version, scene_format_version)
 
 
 if __name__ == "__main__":

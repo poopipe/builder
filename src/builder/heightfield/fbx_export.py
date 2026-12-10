@@ -10,35 +10,12 @@ from builder.heightfield.heightfield_types import (
     HeightfieldLayout,
     heightfield_layout,
 )
-from builder.heightfield.heightmap_catalog import HeightmapCatalog
-from builder.heightfield.sample import sample_height
 from builder.io.ufbx_bridge import ExportMeshData, save_heightfield_fbx_via_bridge
 
 
 def tile_mesh_name(tile_x: int, tile_z: int) -> str:
     """stable name for one exported heightfield tile"""
     return f"hf_tile_{tile_x}_{tile_z}"
-
-
-def composite_layout_heights(
-    catalog: HeightmapCatalog,
-    heightfield: Heightfield,
-    layout: HeightfieldLayout,
-) -> array.array[float]:
-    """sample each layout vertex once into a dense south-first grid"""
-    samples: array.array[float] = array.array("f")
-    z: int
-    x: int
-    for z in range(layout.res_z):
-        v: float = (
-            0.0 if layout.res_z <= 1 else float(z) / float(layout.res_z - 1)
-        )
-        for x in range(layout.res_x):
-            u: float = (
-                0.0 if layout.res_x <= 1 else float(x) / float(layout.res_x - 1)
-            )
-            samples.append(sample_height(catalog, heightfield, u, v))
-    return samples
 
 
 def height_at(
@@ -141,14 +118,16 @@ def shared_tile_indices(tile_verts: int) -> list[int]:
 
 
 def build_heightfield_export_meshes(
-    catalog: HeightmapCatalog,
+    heights: array.array[float],
     heightfield: Heightfield,
 ) -> list[ExportMeshData]:
-    """all tiles for the heightfield layout (python path; tests / fallback)"""
+    """all tiles for the heightfield layout from a precomposited height grid"""
     layout: HeightfieldLayout = heightfield_layout(heightfield)
-    heights: array.array[float] = composite_layout_heights(
-        catalog, heightfield, layout
-    )
+    expected: int = layout.res_x * layout.res_z
+    if len(heights) != expected:
+        raise ValueError(
+            f"height grid length {len(heights)} != layout {expected}"
+        )
     indices: list[int] = shared_tile_indices(layout.tile_verts)
     meshes: list[ExportMeshData] = []
     tile_z: int
@@ -164,35 +143,29 @@ def build_heightfield_export_meshes(
 
 
 def export_heightfield_fbx(
-    catalog: HeightmapCatalog,
     heightfield: Heightfield,
     path: Path,
+    heights: array.array[float],
     *,
     ascii: bool = False,
-    heights: array.array[float] | None = None,
 ) -> int:
     """write tiled heightfield meshes to path; returns mesh count
 
-    heights: optional precomposited layout grid (res_x * res_z); cpu fill if omitted
+    heights: precomposited layout grid (res_x * res_z)
     """
     layout: HeightfieldLayout = heightfield_layout(heightfield)
     if layout.tiles_x < 1 or layout.tiles_z < 1:
         raise ValueError("heightfield has no tiles to export")
-    layout_heights: array.array[float]
-    if heights is None:
-        layout_heights = composite_layout_heights(catalog, heightfield, layout)
-    else:
-        expected: int = layout.res_x * layout.res_z
-        if len(heights) != expected:
-            raise ValueError(
-                f"height grid length {len(heights)} != layout {expected}"
-            )
-        layout_heights = heights
+    expected: int = layout.res_x * layout.res_z
+    if len(heights) != expected:
+        raise ValueError(
+            f"height grid length {len(heights)} != layout {expected}"
+        )
     export_path: Path = path.resolve()
     export_path.parent.mkdir(parents=True, exist_ok=True)
     save_heightfield_fbx_via_bridge(
         export_path,
-        layout_heights,
+        heights,
         layout.res_x,
         layout.res_z,
         layout.tile_verts,

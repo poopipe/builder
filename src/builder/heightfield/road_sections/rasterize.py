@@ -116,16 +116,26 @@ def sparse_grade_knots(
 
 # grade sampling step relative to paint texel size (metres)
 _grade_texel_scale: float = 2.0
+# coarser underlay samples when restamping a dirty band only
+_grade_texel_scale_dirty: float = 4.0
 
 
 def grade_step_metres(
-    size_x: float, size_z: float, width: int, height: int
+    size_x: float,
+    size_z: float,
+    width: int,
+    height: int,
+    *,
+    texel_scale: float | None = None,
 ) -> float:
-    """sparse underlay sample spacing for ribbon grade (~2 texels, ≥ overlay)"""
+    """sparse underlay sample spacing for ribbon grade (≥ overlay)"""
+    scale: float = (
+        _grade_texel_scale if texel_scale is None else texel_scale
+    )
     texel_x: float = size_x / float(max(width, 1))
     texel_z: float = size_z / float(max(height, 1))
     texel: float = min(texel_x, texel_z)
-    return max(overlay_step_metres, texel * _grade_texel_scale)
+    return max(overlay_step_metres, texel * scale)
 
 
 def distance_and_t_on_segment(
@@ -393,8 +403,15 @@ def rasterize_road_sections_layer(
             below_layer_index=layer_index,
         )
 
+    grade_scale: float | None = None
+    if dirty_world_aabb is not None:
+        grade_scale = _grade_texel_scale_dirty
     grade_step: float = grade_step_metres(
-        size_x, size_z, buffer.width, buffer.height
+        size_x,
+        size_z,
+        buffer.width,
+        buffer.height,
+        texel_scale=grade_scale,
     )
     clip_x0: int | None = None
     clip_x1: int | None = None
@@ -402,13 +419,14 @@ def rasterize_road_sections_layer(
     clip_y1: int | None = None
     if touch_dirty is not None:
         clip_x0, clip_x1, clip_y0, clip_y1 = touch_dirty
+    # radius_metres is centerline→edge (half kit width)
     base_context: VectorRasterContext = VectorRasterContext(
         raster=buffer,
         width=buffer.width,
         height=buffer.height,
         size_x=size_x,
         size_z=size_z,
-        radius_metres=road_sections_ribbon_radius_m,
+        radius_metres=road_sections_ribbon_radius_m * 0.5,
         offset=0.0,
         intensity=1.0,
         apply_mode=VectorApplyMode.stroke,
@@ -437,15 +455,23 @@ def rasterize_road_sections_layer(
                 continue
             if not node_effectively_visible(nodes, usage_node.id):
                 continue
-            # stamp radius = full kit width (centerline half-width param)
-            ribbon_radius: float = road_sections_ribbon_radius_m
+            full_width: float = road_sections_ribbon_radius_m
             if road_parts is not None:
-                ribbon_radius = road_parts.width_for_kit(group.kit)
+                full_width = road_parts.width_for_kit(group.kit)
+            ribbon_radius: float = full_width * 0.5
             group_context: VectorRasterContext = replace(
                 base_context, radius_metres=ribbon_radius
             )
             polyline: RoadPolyline
             for polyline in group.polylines:
+                if dirty_world_aabb is not None:
+                    poly_aabb: tuple[float, float, float, float] | None = (
+                        polyline_world_aabb(polyline.points, ribbon_radius)
+                    )
+                    if poly_aabb is None or not _aabb_intersects(
+                        dirty_world_aabb, poly_aabb
+                    ):
+                        continue
                 points: list[tuple[float, float]]
                 if road_parts is None:
                     points = list(polyline.points)
@@ -456,14 +482,6 @@ def rasterize_road_sections_layer(
                         road_parts,
                         step_m=grade_step,
                     )
-                if dirty_world_aabb is not None:
-                    poly_aabb: tuple[float, float, float, float] | None = (
-                        polyline_world_aabb(points, ribbon_radius)
-                    )
-                    if poly_aabb is None or not _aabb_intersects(
-                        dirty_world_aabb, poly_aabb
-                    ):
-                        continue
                 stamp_road_centerline_ribbon(
                     group_context,
                     points,

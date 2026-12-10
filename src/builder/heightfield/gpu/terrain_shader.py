@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import IntEnum
 
 from pyray import (
     MaterialMapIndex,
@@ -24,6 +25,13 @@ from pyray import (
 )
 
 from builder.view.lighting import DirectionalLight, set_float, set_vec3
+
+
+class HeightfieldShadeMode(IntEnum):
+    """session heightfield fragment look"""
+
+    default = 0
+    sculpt_guide = 1
 
 
 # flat grid in local xz; y displaced from heightMap (R32F)
@@ -129,6 +137,51 @@ void main()
 }
 """
 
+# lit medium-grey sculpt aid with faint 1 m height contours (no albedo map)
+FS_SCULPT_GUIDE: str = """
+#version 330
+in vec3 fragPosition;
+in vec2 fragTexCoord;
+in vec4 fragColor;
+in vec3 fragNormal;
+out vec4 finalColor;
+uniform vec4 colDiffuse;
+uniform vec3 viewPos;
+
+struct Light {
+    vec3 direction;
+    vec3 color;
+    float intensity;
+};
+uniform Light lights[3];
+uniform vec3 ambient;
+
+void main()
+{
+    vec3 normal = normalize(fragNormal);
+    vec3 viewDir = normalize(viewPos - fragPosition);
+    const float roughness = 0.6;
+    float shininess = mix(1.0, 256.0, pow(1.0 - roughness, 4.0));
+    float specScale = 0.25 * (1.0 - roughness);
+    vec3 lighting = ambient;
+    for (int i = 0; i < 3; i++) {
+        vec3 lightDir = normalize(-lights[i].direction);
+        float diff = max(dot(normal, lightDir), 0.0);
+        vec3 diffuse = lights[i].color * diff * lights[i].intensity;
+        vec3 reflectDir = reflect(-lightDir, normal);
+        float spec = pow(max(dot(viewDir, reflectDir), 0.0), shininess);
+        vec3 specular = lights[i].color * spec * lights[i].intensity * specScale;
+        lighting += diffuse + specular;
+    }
+    vec3 albedo = vec3(0.5);
+    float line_dist = abs(fragPosition.y - round(fragPosition.y));
+    float aa = max(fwidth(fragPosition.y), 1e-4);
+    float line = 1.0 - smoothstep(0.0, aa * 1.5, line_dist);
+    albedo = mix(albedo, albedo * 0.72, line * 0.45);
+    finalColor = vec4(albedo * colDiffuse.rgb * lighting, colDiffuse.a);
+}
+"""
+
 
 @dataclass
 class TerrainShader:
@@ -146,11 +199,28 @@ class TerrainShader:
     loc_use_albedo_map: int
 
 
-def load_terrain_shader() -> TerrainShader:
-    """compile the terrain displace shader"""
-    shader: Shader = load_shader_from_memory(VS_SOURCE, FS_SOURCE)
+def default_terrain_lights() -> list[DirectionalLight]:
+    """three-point lights shared by terrain fragment shaders"""
+    return [
+        DirectionalLight(
+            Vector3(-0.45, -1.0, -0.35), Vector3(1.0, 0.95, 0.9), 1.0
+        ),
+        DirectionalLight(
+            Vector3(0.85, -0.35, 0.25), Vector3(0.45, 0.55, 0.85), 0.4
+        ),
+        DirectionalLight(
+            Vector3(0.1, -0.15, 1.0), Vector3(0.9, 0.9, 1.0), 0.55
+        ),
+    ]
+
+
+def load_terrain_shader_from_fs(
+    fs_source: str, *, label: str, require_albedo: bool = True
+) -> TerrainShader:
+    """compile displace VS with the given fragment source"""
+    shader: Shader = load_shader_from_memory(VS_SOURCE, fs_source)
     if not is_shader_valid(shader):
-        raise RuntimeError("failed to compile terrain shader")
+        raise RuntimeError(f"failed to compile {label} terrain shader")
     shader.locs[ShaderLocationIndex.SHADER_LOC_MATRIX_MVP] = get_shader_location(
         shader, "mvp"
     )
@@ -172,12 +242,11 @@ def load_terrain_shader() -> TerrainShader:
     loc_height_bias: int = get_shader_location(shader, "heightBias")
     loc_col_diffuse: int = get_shader_location(shader, "colDiffuse")
     loc_use_albedo_map: int = get_shader_location(shader, "useAlbedoMap")
-    if (
+    missing_core: bool = (
         shader.locs[ShaderLocationIndex.SHADER_LOC_MATRIX_MVP] < 0
         or shader.locs[ShaderLocationIndex.SHADER_LOC_VERTEX_INSTANCETRANSFORM]
         < 0
         or shader.locs[ShaderLocationIndex.SHADER_LOC_MAP_HEIGHT] < 0
-        or shader.locs[ShaderLocationIndex.SHADER_LOC_MAP_ALBEDO] < 0
         or loc_view < 0
         or loc_ambient < 0
         or loc_parent < 0
@@ -185,10 +254,17 @@ def load_terrain_shader() -> TerrainShader:
         or loc_world_texel_size < 0
         or loc_height_scale < 0
         or loc_height_bias < 0
-        or loc_use_albedo_map < 0
-    ):
+    )
+    missing_albedo: bool = (
+        require_albedo
+        and (
+            shader.locs[ShaderLocationIndex.SHADER_LOC_MAP_ALBEDO] < 0
+            or loc_use_albedo_map < 0
+        )
+    )
+    if missing_core or missing_albedo:
         unload_shader(shader)
-        raise RuntimeError("terrain shader is missing required uniforms")
+        raise RuntimeError(f"{label} terrain shader is missing required uniforms")
     set_vec3(shader, loc_ambient, Vector3(0.12, 0.12, 0.14))
     # bind heightMap sampler to the MATERIAL_MAP_HEIGHT texture unit
     set_shader_value(
@@ -197,18 +273,20 @@ def load_terrain_shader() -> TerrainShader:
         ffi.new("int *", int(MaterialMapIndex.MATERIAL_MAP_HEIGHT)),
         ShaderUniformDataType.SHADER_UNIFORM_INT,
     )
-    set_shader_value(
-        shader,
-        shader.locs[ShaderLocationIndex.SHADER_LOC_MAP_ALBEDO],
-        ffi.new("int *", int(MaterialMapIndex.MATERIAL_MAP_ALBEDO)),
-        ShaderUniformDataType.SHADER_UNIFORM_INT,
-    )
-    set_shader_value(
-        shader,
-        loc_use_albedo_map,
-        ffi.new("int *", 0),
-        ShaderUniformDataType.SHADER_UNIFORM_INT,
-    )
+    if shader.locs[ShaderLocationIndex.SHADER_LOC_MAP_ALBEDO] >= 0:
+        set_shader_value(
+            shader,
+            shader.locs[ShaderLocationIndex.SHADER_LOC_MAP_ALBEDO],
+            ffi.new("int *", int(MaterialMapIndex.MATERIAL_MAP_ALBEDO)),
+            ShaderUniformDataType.SHADER_UNIFORM_INT,
+        )
+    if loc_use_albedo_map >= 0:
+        set_shader_value(
+            shader,
+            loc_use_albedo_map,
+            ffi.new("int *", 0),
+            ShaderUniformDataType.SHADER_UNIFORM_INT,
+        )
     terrain: TerrainShader = TerrainShader(
         shader=shader,
         loc_view=loc_view,
@@ -219,17 +297,24 @@ def load_terrain_shader() -> TerrainShader:
         loc_height_scale=loc_height_scale,
         loc_height_bias=loc_height_bias,
         loc_col_diffuse=loc_col_diffuse if loc_col_diffuse >= 0 else -1,
-        loc_use_albedo_map=loc_use_albedo_map,
+        loc_use_albedo_map=(
+            loc_use_albedo_map if loc_use_albedo_map >= 0 else -1
+        ),
     )
-    bind_terrain_lights(
-        terrain,
-        [
-            DirectionalLight(Vector3(-0.45, -1.0, -0.35), Vector3(1.0, 0.95, 0.9), 1.0),
-            DirectionalLight(Vector3(0.85, -0.35, 0.25), Vector3(0.45, 0.55, 0.85), 0.4),
-            DirectionalLight(Vector3(0.1, -0.15, 1.0), Vector3(0.9, 0.9, 1.0), 0.55),
-        ],
-    )
+    bind_terrain_lights(terrain, default_terrain_lights())
     return terrain
+
+
+def load_terrain_shader() -> TerrainShader:
+    """compile the default terrain displace shader"""
+    return load_terrain_shader_from_fs(FS_SOURCE, label="default")
+
+
+def load_terrain_sculpt_guide_shader() -> TerrainShader:
+    """compile the sculpt-aid terrain shader (grey + 1 m height lines)"""
+    return load_terrain_shader_from_fs(
+        FS_SCULPT_GUIDE, label="sculpt guide", require_albedo=False
+    )
 
 
 def bind_terrain_lights(

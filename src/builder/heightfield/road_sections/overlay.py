@@ -367,6 +367,7 @@ def draw_usage_group_shadows(
     *,
     road_parts: RoadPartsCatalog,
     omit_polyline_ids: set[str] | None = None,
+    only_polyline_ids: set[str] | None = None,
     gpu_drape: bool = True,
     below_layer_index: int | None = None,
     line_color: Color | None = None,
@@ -376,8 +377,11 @@ def draw_usage_group_shadows(
         line_color if line_color is not None else usage_overlay_color(group.usage)
     )
     omit: set[str] = omit_polyline_ids or set()
+    only: set[str] | None = only_polyline_ids
     polyline: RoadPolyline
     for polyline in group.polylines:
+        if only is not None and polyline.id not in only:
+            continue
         if polyline.id in omit:
             continue
         points: list[tuple[float, float]] = shadow_centerline_for_polyline(
@@ -464,11 +468,13 @@ def road_overlay_content_sig(
     usage_filter: set[str] | None,
     *,
     omit_polyline_ids: frozenset[str] = frozenset(),
+    only_polyline_ids: frozenset[str] | None = None,
 ) -> tuple[tuple[str, str, int, int, int, int, int | None, tuple[str, ...]], ...]:
     """stable content fingerprint for drawn usage groups
 
     omit_polyline_ids: skip those points in the geometry hash so a live vertex
     drag does not rebuild the whole line mesh every frame
+    only_polyline_ids: when set, hash only those polylines (shadow selection)
     """
     parts: list[
         tuple[str, str, int, int, int, int, int | None, tuple[str, ...]]
@@ -493,6 +499,11 @@ def road_overlay_content_sig(
             geometry: list[tuple[str, tuple[tuple[float, float], ...]]] = []
             polyline: RoadPolyline
             for polyline in group.polylines:
+                if (
+                    only_polyline_ids is not None
+                    and polyline.id not in only_polyline_ids
+                ):
+                    continue
                 point_count += len(polyline.points)
                 polyline_ids.append(polyline.id)
                 if polyline.id in omit_polyline_ids:
@@ -515,6 +526,60 @@ def road_overlay_content_sig(
     return tuple(parts)
 
 
+def road_sections_shadow_cache_key(
+    heightfield_group_id: str,
+    layer_id: str,
+    shadow_usage_ids: set[str] | None,
+    plane_y: float,
+    nodes: dict[str, Node],
+    *,
+    selected_polyline_ids: frozenset[str] = frozenset(),
+    skip_shadows: bool = False,
+) -> tuple[object, ...]:
+    """shadow mesh key: usage targets + selected polyline geometry only"""
+    shadow_sig: tuple[str, ...] | None = (
+        None if shadow_usage_ids is None else tuple(sorted(shadow_usage_ids))
+    )
+    selected_sig: tuple[str, ...] = tuple(sorted(selected_polyline_ids))
+    return (
+        heightfield_group_id,
+        layer_id,
+        shadow_sig,
+        float(plane_y),
+        road_overlay_content_sig(
+            nodes,
+            layer_id,
+            None,
+            only_polyline_ids=selected_polyline_ids,
+        ),
+        selected_sig,
+        skip_shadows,
+    )
+
+
+def road_sections_flat_cache_key(
+    heightfield_group_id: str,
+    layer_id: str,
+    plane_y: float,
+    nodes: dict[str, Node],
+    *,
+    omit_polyline_ids: frozenset[str] = frozenset(),
+) -> tuple[object, ...]:
+    """flat mesh key: geometry + live-omit only (not polyline selection)"""
+    return (
+        heightfield_group_id,
+        layer_id,
+        float(plane_y),
+        road_overlay_content_sig(
+            nodes,
+            layer_id,
+            None,
+            omit_polyline_ids=omit_polyline_ids,
+        ),
+        tuple(sorted(omit_polyline_ids)),
+    )
+
+
 def road_sections_overlay_cache_key(
     heightfield_group_id: str,
     layer_id: str,
@@ -526,24 +591,16 @@ def road_sections_overlay_cache_key(
     omit_polyline_ids: frozenset[str] = frozenset(),
     skip_shadows: bool = False,
 ) -> tuple[object, ...]:
-    """rebuild key: shadow targets, plane, and all visible road content"""
-    shadow_sig: tuple[str, ...] | None = (
-        None if shadow_usage_ids is None else tuple(sorted(shadow_usage_ids))
-    )
-    return (
+    """alias for shadow key (omit ignored; kept for tests)"""
+    _ = omit_polyline_ids
+    return road_sections_shadow_cache_key(
         heightfield_group_id,
         layer_id,
-        shadow_sig,
-        float(plane_y),
-        road_overlay_content_sig(
-            nodes,
-            layer_id,
-            None,
-            omit_polyline_ids=omit_polyline_ids,
-        ),
-        tuple(sorted(selected_polyline_ids)),
-        tuple(sorted(omit_polyline_ids)),
-        skip_shadows,
+        shadow_usage_ids,
+        plane_y,
+        nodes,
+        selected_polyline_ids=selected_polyline_ids,
+        skip_shadows=skip_shadows,
     )
 
 
@@ -568,8 +625,8 @@ def draw_road_sections_overlays(
 ) -> None:
     """draw path overlays for the selected road sections layer
 
-    live_polyline_ids: omit from the mesh cache and draw flat + authored
-    shadow each frame (vertex drag)
+    selection highlight is live; only live-drag polylines are omitted from the
+    flat mesh. draped shadows cover selected polylines only
     """
     heightfield: Heightfield | None = heightfield_group.heightfield
     if heightfield is None:
@@ -602,7 +659,7 @@ def draw_road_sections_overlays(
     hf_world: Matrix = world_matrix(nodes, heightfield_group.id)
     selected_poly_set: set[str] = set(selected_polyline_ids)
     live_poly_set: set[str] = set(live_polyline_ids)
-    live_omit: frozenset[str] = frozenset(live_poly_set)
+    omit_frozen: frozenset[str] = frozenset(live_poly_set)
     sections_index: int | None = road_sections_layer_index(
         heightfield, layer.id
     )
@@ -621,23 +678,42 @@ def draw_road_sections_overlays(
             heightfield,
             sections_index,
         )
-    cache_key: tuple[object, ...] = road_sections_overlay_cache_key(
+    flat_key: tuple[object, ...] = road_sections_flat_cache_key(
         heightfield_group.id,
         layer.id,
-        shadow_usage_ids,
         plane_y,
         nodes,
-        frozenset(selected_poly_set),
-        omit_polyline_ids=live_omit,
-        skip_shadows=skip_shadows,
+        omit_polyline_ids=omit_frozen,
     )
-    if line_mesh_cache.key != cache_key:
+    # freeze shadows during live drag so point moves do not rebuild every frame
+    need_shadow: bool = False
+    sync_shadow_key: object
+    if live_poly_set:
+        sync_shadow_key = (
+            line_mesh_cache.shadow_key
+            if line_mesh_cache.shadow_key is not None
+            else ()
+        )
+    else:
+        shadow_key: tuple[object, ...] = road_sections_shadow_cache_key(
+            heightfield_group.id,
+            layer.id,
+            shadow_usage_ids,
+            plane_y,
+            nodes,
+            selected_polyline_ids=frozenset(selected_poly_set),
+            skip_shadows=skip_shadows,
+        )
+        need_shadow = line_mesh_cache.shadow_key != shadow_key
+        sync_shadow_key = shadow_key
+    need_flat: bool = line_mesh_cache.flat_key != flat_key
+    if need_shadow or need_flat:
         shadow_batch: LineBatch = LineBatch()
         flat_batch: LineBatch = LineBatch()
-        # draped shadows only for selected usage groups (same as vector shapes)
-        if (
+        if need_shadow and (
             not skip_shadows
             and shadow_usage_ids is not None
+            and selected_poly_set
             and road_parts is not None
         ):
             shp_shadow: Node
@@ -663,34 +739,38 @@ def draw_road_sections_overlays(
                         size_z,
                         shadow_line_pixels,
                         road_parts=road_parts,
-                        omit_polyline_ids=live_poly_set,
+                        only_polyline_ids=selected_poly_set,
                         gpu_drape=use_gpu_drape,
                         below_layer_index=sections_index,
                         line_color=node_colors.get(usage_shadow.id),
                     )
-        shp: Node
-        for shp in ordered_child_nodes(nodes, layer.id):
-            if shp.road_shp is None:
-                continue
-            if not node_effectively_visible(nodes, shp.id):
-                continue
-            usage: Node
-            for usage in ordered_child_nodes(nodes, shp.id):
-                if usage.road_usage_group is None:
+        if need_flat:
+            shp: Node
+            for shp in ordered_child_nodes(nodes, layer.id):
+                if shp.road_shp is None:
                     continue
-                if not node_effectively_visible(nodes, usage.id):
+                if not node_effectively_visible(nodes, shp.id):
                     continue
-                draw_usage_group_polylines(
-                    flat_batch,
-                    usage.road_usage_group,
-                    plane_y,
-                    overlay_line_pixels,
-                    selected_polyline_ids=selected_poly_set,
-                    omit_polyline_ids=live_poly_set,
-                    line_color=node_colors.get(usage.id),
-                )
+                usage: Node
+                for usage in ordered_child_nodes(nodes, shp.id):
+                    if usage.road_usage_group is None:
+                        continue
+                    if not node_effectively_visible(nodes, usage.id):
+                        continue
+                    draw_usage_group_polylines(
+                        flat_batch,
+                        usage.road_usage_group,
+                        plane_y,
+                        overlay_line_pixels,
+                        omit_polyline_ids=live_poly_set,
+                        line_color=node_colors.get(usage.id),
+                    )
         sync_split_line_mesh_cache(
-            line_mesh_cache, cache_key, shadow_batch, flat_batch
+            line_mesh_cache,
+            sync_shadow_key,
+            flat_key,
+            shadow_batch,
+            flat_batch,
         )
         clear_line_batch(line_batch)
     rl_push_matrix()
@@ -726,6 +806,16 @@ def draw_road_sections_overlays(
         clear_line_batch(line_batch)
         for group_live, live_line in live_pairs:
             draw_polyline_flat_selected(line_batch, live_line, plane_y)
+        flush_line_batch(line_batch, line_shader)
+    highlight_ids: set[str] = selected_poly_set - live_poly_set
+    if highlight_ids:
+        clear_line_batch(line_batch)
+        highlight_pairs: list[tuple[RoadUsageGroupRecipe, RoadPolyline]] = (
+            live_polylines_for_layer(nodes, layer.id, highlight_ids)
+        )
+        sel_line: RoadPolyline
+        for _, sel_line in highlight_pairs:
+            draw_polyline_flat_selected(line_batch, sel_line, plane_y)
         flush_line_batch(line_batch, line_shader)
     if selected_poly_set and camera is not None:
         shp_ends: Node

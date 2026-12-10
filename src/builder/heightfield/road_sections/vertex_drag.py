@@ -5,9 +5,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from math import hypot
-
-from pyray import Camera3D, Matrix, Ray
+from pyray import (
+    BoundingBox,
+    Camera3D,
+    Matrix,
+    Ray,
+    RayCollision,
+    get_ray_collision_box,
+)
 
 from builder.heightfield.road_sections.edit import (
     set_polyline_vertex_xz,
@@ -23,13 +28,14 @@ from builder.heightfield.road_sections.road_sections_types import (
     RoadUsageGroupRecipe,
     polyline_by_id,
 )
-from builder.heightfield.vector.circle_handle import ray_hit_hf_plane_xz
-from builder.heightfield.road_sections.vertex_handle import vertex_pick_radius_at
+from builder.heightfield.vector.overlay_scale import cube_size_at_hf_local
+from builder.heightfield.vector.pick import point_cube_local_bounds
 from builder.heightfield.vector.work_plane_point import (
     WorkPlanePointDrag,
     begin_work_plane_point_drag,
     work_plane_point_drag_xz,
 )
+from builder.scene.bounds import transform_bounding_box
 from builder.scene.scene import Scene
 from builder.scene.scene_types import Node
 from builder.scene.transforms import world_matrix
@@ -52,7 +58,7 @@ def pick_road_vertex_drag(
     usage_group_id: str,
     polyline_ids: Sequence[str],
 ) -> RoadVertexDrag | None:
-    """start a vertex drag when the ray hits a selected polyline vertex"""
+    """start a vertex drag when the ray hits a selected polyline vertex cube"""
     if not polyline_ids:
         return None
     usage: Node | None = nodes.get(usage_group_id)
@@ -71,14 +77,6 @@ def pick_road_vertex_drag(
         nodes, layer_id, heightfield_group_id
     )
     hf_world: Matrix = world_matrix(nodes, heightfield_group_id)
-    hit_xz: tuple[float, float] | None = ray_hit_hf_plane_xz(
-        ray, hf_world, plane_y
-    )
-    if hit_xz is None:
-        return None
-    px: float
-    pz: float
-    px, pz = hit_xz
     selected: set[str] = set(polyline_ids)
     best: RoadEndpointRef | None = None
     best_dist: float = float("inf")
@@ -89,17 +87,19 @@ def pick_road_vertex_drag(
             continue
         vertex_index: int
         for vertex_index, (x, z) in enumerate(polyline.points):
-            vertex_radius: float = vertex_pick_radius_at(
-                camera,
-                hf_world,
-                x,
-                plane_y,
-                z,
-                viewport_height_px,
+            cube_size: float = cube_size_at_hf_local(
+                camera, hf_world, x, plane_y, z, viewport_height_px
             )
-            dist: float = hypot(px - x, pz - z)
-            if dist > vertex_radius:
+            local_bounds: BoundingBox = point_cube_local_bounds(
+                x, plane_y, z, cube_size
+            )
+            world_bounds: BoundingBox = transform_bounding_box(
+                local_bounds, hf_world
+            )
+            hit: RayCollision = get_ray_collision_box(ray, world_bounds)
+            if not hit.hit:
                 continue
+            dist: float = float(hit.distance)
             if dist <= best_dist:
                 best_dist = dist
                 best = RoadEndpointRef(

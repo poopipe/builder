@@ -781,7 +781,7 @@ class TestVectorSceneRoundTrip(unittest.TestCase):
             )
             self.assertIsNotNone(layer_decoded.vector_layer)
             self.assertIsNotNone(shape_decoded.vector_shape)
-            self.assertEqual(scene_format_version, 41)
+            self.assertEqual(scene_format_version, 42)
 
     def test_document_version_is_41(self) -> None:
         document: SceneDocument = SceneDocument(

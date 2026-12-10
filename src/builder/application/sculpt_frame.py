@@ -134,6 +134,7 @@ def update_sculpt_frame(
                     hit.v,
                     context.ui.sculpt_radius,
                     context.ui.sculpt_intensity,
+                    heightfield_gpu=context.scene.heightfield_gpu,
                 )
                 if stamped_hf is not None:
                     context.scene.nodes.add_nodes(
@@ -171,6 +172,7 @@ def update_sculpt_frame(
                     hit.v,
                     context.ui.sculpt_radius,
                     context.ui.sculpt_intensity,
+                    heightfield_gpu=context.scene.heightfield_gpu,
                 )
                 if stamped_hf is not None:
                     context.scene.nodes.add_nodes(
@@ -183,6 +185,7 @@ def update_sculpt_frame(
                     )
         if is_mouse_button_released(MouseButton.MOUSE_BUTTON_LEFT):
             if session.stroke is not None:
+                # immediate revision bump so composite key sees restamped live fbos
                 restamp_absolute_layers_above(
                     context.application.heightmap_catalog,
                     context.scene.nodes.nodes,
@@ -190,7 +193,7 @@ def update_sculpt_frame(
                     session.stroke.layer_index,
                     session.stroke.dirty_world_aabb,
                     road_parts=context.application.road_parts,
-                    defer_gpu=True,
+                    defer_gpu=False,
                     heightfield_gpu=context.scene.heightfield_gpu,
                 )
             session.stroke = None
@@ -202,7 +205,7 @@ def update_sculpt_frame(
             session.stroke.layer_index,
             session.stroke.dirty_world_aabb,
             road_parts=context.application.road_parts,
-            defer_gpu=True,
+            defer_gpu=False,
             heightfield_gpu=context.scene.heightfield_gpu,
         )
         session.stroke = None

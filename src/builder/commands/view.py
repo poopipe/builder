@@ -18,6 +18,13 @@ def toggle_heightfield_wireframe(context: CommandContext, _: None) -> None:
     context.ui.status = f"Heightfield wireframe {state}"
 
 
+def toggle_heightfield_shade_mode(context: CommandContext, _: None) -> None:
+    context.scene.toggle_heightfield_shade_mode()
+    context.ui.status = (
+        f"Terrain shade: {context.scene.heightfield_shade_mode.name}"
+    )
+
+
 def toggle_sea_plane(context: CommandContext, _: None) -> None:
     context.scene.toggle_sea_plane()
     state: str = "on" if context.scene.show_sea_plane else "off"
@@ -50,6 +57,9 @@ cmd_toggle_grid: Command[None] = Command("Toggle Grid", toggle_grid)
 cmd_toggle_heightfield_wireframe: Command[None] = Command(
     "Terrain Wireframe", toggle_heightfield_wireframe
 )
+cmd_toggle_heightfield_shade_mode: Command[None] = Command(
+    "Terrain Sculpt Shade", toggle_heightfield_shade_mode
+)
 cmd_toggle_sea_plane: Command[None] = Command("Sea Plane", toggle_sea_plane)
 cmd_focus_camera: Command[None] = Command("Focus camera", focus_camera)
 cmd_gizmo_translate: Command[GizmoMode] = Command("Move", set_gizmo_mode)
@@ -60,6 +70,7 @@ cmd_toggle_gizmo_space: Command[None] = Command("Local/World", toggle_gizmo_spac
 view_commands: tuple[CommandItem, ...] = (
     CommandEntry(cmd_toggle_grid, None),
     CommandEntry(cmd_toggle_heightfield_wireframe, None),
+    CommandEntry(cmd_toggle_heightfield_shade_mode, None),
     CommandEntry(cmd_toggle_sea_plane, None),
     CommandEntry(cmd_focus_camera, None),
     CommandEntry(cmd_gizmo_translate, GizmoMode.translate),

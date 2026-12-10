@@ -59,8 +59,10 @@ from builder.heightfield.gpu.lod import (
     raw_lod_from_distance,
 )
 from builder.heightfield.gpu.terrain_shader import (
+    HeightfieldShadeMode,
     TerrainShader,
     bind_terrain_lights,
+    load_terrain_sculpt_guide_shader,
     load_terrain_shader,
     set_float,
     set_int,
@@ -154,9 +156,10 @@ class HeightfieldGpuEntry:
 
 @dataclass
 class HeightfieldGpuState:
-    """session-wide terrain shader, shared material/grids, and per-group entries"""
+    """session-wide terrain shaders, shared material/grids, and per-group entries"""
 
     terrain: TerrainShader
+    terrain_sculpt_guide: TerrainShader
     material: Material
     composite: HeightCompositeCache
     # (spacing, lod, edge_mask) -> prepared grid (shares material)
@@ -170,13 +173,24 @@ class HeightfieldGpuState:
     warmed_spacings: set[float] = field(default_factory=set)
 
 
+def terrain_for_shade_mode(
+    state: HeightfieldGpuState, shade_mode: HeightfieldShadeMode
+) -> TerrainShader:
+    """active terrain fragment program for the session shade mode"""
+    if shade_mode is HeightfieldShadeMode.sculpt_guide:
+        return state.terrain_sculpt_guide
+    return state.terrain
+
+
 def create_heightfield_gpu_state() -> HeightfieldGpuState:
-    """compile the terrain shader and return empty gpu state"""
+    """compile terrain shaders and return empty gpu state"""
     terrain: TerrainShader = load_terrain_shader()
+    terrain_sculpt_guide: TerrainShader = load_terrain_sculpt_guide_shader()
     material: Material = load_material_default()
     material.shader = terrain.shader
     return HeightfieldGpuState(
         terrain=terrain,
+        terrain_sculpt_guide=terrain_sculpt_guide,
         material=material,
         composite=create_height_composite_cache(),
     )
@@ -557,6 +571,7 @@ def prune_heightfield_gpu(state: HeightfieldGpuState, scene: Scene) -> None:
 def bind_heightfield_material(
     state: HeightfieldGpuState,
     entry: HeightfieldGpuEntry,
+    terrain: TerrainShader,
     *,
     albedo_tint: Color | None = None,
 ) -> None:
@@ -564,8 +579,8 @@ def bind_heightfield_material(
 
     albedo_tint applies only when there is no albedo texture
     """
-    terrain: TerrainShader = state.terrain
     material: Material = state.material
+    material.shader = terrain.shader
     layout: HeightfieldLayout = entry.layout
     material.maps[MaterialMapIndex.MATERIAL_MAP_HEIGHT].texture = (
         entry.texture.texture
@@ -578,8 +593,9 @@ def bind_heightfield_material(
         material.maps[MaterialMapIndex.MATERIAL_MAP_ALBEDO].texture = (
             entry.albedo_texture
         )
-        set_int(terrain.shader, terrain.loc_use_albedo_map, 1)
-    else:
+        if terrain.loc_use_albedo_map >= 0:
+            set_int(terrain.shader, terrain.loc_use_albedo_map, 1)
+    elif terrain.loc_use_albedo_map >= 0:
         set_int(terrain.shader, terrain.loc_use_albedo_map, 0)
     if terrain.loc_col_diffuse >= 0:
         set_vec4(
@@ -849,12 +865,12 @@ def draw_heightfield_tiles(
     entry: HeightfieldGpuEntry,
     group_world: Matrix,
     camera_world: Vector3,
+    terrain: TerrainShader,
     *,
     albedo_tint: Color | None = None,
 ) -> None:
     """draw tiles instanced by (lod, edge_mask) with edge stitching"""
     layout: HeightfieldLayout = entry.layout
-    terrain: TerrainShader = state.terrain
     step: int = layout.tile_verts - 1
     origin_x: float = -0.5 * layout.size_x
     origin_z: float = -0.5 * layout.size_z
@@ -878,7 +894,9 @@ def draw_heightfield_tiles(
     uv_scale_z: float = (
         0.0 if layout.res_z <= 1 else float(step) / float(layout.res_z - 1)
     )
-    bind_heightfield_material(state, entry, albedo_tint=albedo_tint)
+    bind_heightfield_material(
+        state, entry, terrain, albedo_tint=albedo_tint
+    )
     set_vec2(
         terrain.shader,
         terrain.loc_tile_uv_scale,
@@ -955,12 +973,14 @@ def draw_heightfields(
     node_colors: dict[str, Color | None],
     wireframe: bool = False,
     show_sea: bool = True,
+    shade_mode: HeightfieldShadeMode = HeightfieldShadeMode.default,
 ) -> None:
     """draw every heightfield group with gpu displace"""
     sync_draw_cache(scene, cache)
     prune_heightfield_gpu(state, scene)
-    bind_terrain_lights(state.terrain, lighting.lights)
-    set_vec3(state.terrain.shader, state.terrain.loc_view, view_pos)
+    terrain: TerrainShader = terrain_for_shade_mode(state, shade_mode)
+    bind_terrain_lights(terrain, lighting.lights)
+    set_vec3(terrain.shader, terrain.loc_view, view_pos)
     # opaque terrain first; sea after so alpha blends over submerged ground
     sea_pass: list[tuple[HeightfieldGpuEntry, Heightfield, Matrix]] = []
     if wireframe:
@@ -982,6 +1002,7 @@ def draw_heightfields(
             entry,
             group_world,
             view_pos,
+            terrain,
             albedo_tint=node_colors.get(node_id),
         )
         if show_sea:
@@ -1024,3 +1045,4 @@ def unload_heightfield_gpu(state: HeightfieldGpuState) -> None:
     state.warmed_spacings.clear()
     unload_height_composite_cache(state.composite)
     unload_terrain_shader(state.terrain)
+    unload_terrain_shader(state.terrain_sculpt_guide)

@@ -24,14 +24,14 @@ from builder.heightfield.heightmap_catalog import (
 from builder.heightfield.paint import tick_deferred_gpu_flush
 
 
-def readback_r32_metres(
+def readback_r32_f32_array(
     texture_id: int,
     width: int,
     height: int,
     height_scale: float,
     height_bias: float,
-) -> HeightmapBuffer:
-    """download an r32 height texture and map texels to metres"""
+) -> array.array[float]:
+    """download an r32 height texture into a packed f32 array (metres)"""
     if width < 1 or height < 1:
         raise ValueError("height readback needs positive size")
     if texture_id == 0:
@@ -46,18 +46,34 @@ def readback_r32_metres(
         raise RuntimeError("failed to read height texture pixels")
     try:
         count: int = width * height
-        floats: Any = ffi.cast("float *", ptr)
-        samples: list[float] = []
-        index: int
-        if abs(height_scale - 1.0) < 1e-12 and abs(height_bias) < 1e-12:
+        nbytes: int = count * 4
+        samples: array.array[float] = array.array("f")
+        samples.frombytes(ffi.buffer(ptr, nbytes))
+        if len(samples) != count:
+            raise RuntimeError(
+                f"height readback length {len(samples)} != {count}"
+            )
+        if abs(height_scale - 1.0) >= 1e-12 or abs(height_bias) >= 1e-12:
+            index: int
             for index in range(count):
-                samples.append(float(floats[index]))
-        else:
-            for index in range(count):
-                samples.append(float(floats[index]) * height_scale + height_bias)
-        return heightmap_buffer_from_samples(width, height, samples)
+                samples[index] = samples[index] * height_scale + height_bias
+        return samples
     finally:
         mem_free(ptr)
+
+
+def readback_r32_metres(
+    texture_id: int,
+    width: int,
+    height: int,
+    height_scale: float,
+    height_bias: float,
+) -> HeightmapBuffer:
+    """download an r32 height texture and page metres into a sparse buffer"""
+    packed: array.array[float] = readback_r32_f32_array(
+        texture_id, width, height, height_scale, height_bias
+    )
+    return heightmap_buffer_from_samples(width, height, packed)
 
 
 def readback_height_texture_metres(height_tex: HeightTexture) -> HeightmapBuffer:

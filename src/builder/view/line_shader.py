@@ -340,10 +340,13 @@ class LineMeshCache:
     """persistent uploaded line meshes; rebuild when key changes
 
     shadow_meshes and flat_meshes stay separate so draped lines can use a
-    clip-space depth bias without affecting work-plane overlays
+    clip-space depth bias without affecting work-plane overlays; shadow_key
+    and flat_key allow rebuilding one half without the other
     """
 
     key: object | None = None
+    shadow_key: object | None = None
+    flat_key: object | None = None
     meshes: list[UploadedLineMesh] = field(default_factory=list)
     shadow_meshes: list[UploadedLineMesh] = field(default_factory=list)
     flat_meshes: list[UploadedLineMesh] = field(default_factory=list)
@@ -441,19 +444,22 @@ def release_uploaded_line_mesh(uploaded: UploadedLineMesh) -> None:
     unload_mesh(mesh)
 
 
-def clear_line_mesh_cache(cache: LineMeshCache) -> None:
-    """drop gpu meshes and forget the key"""
+def clear_uploaded_line_meshes(meshes: list[UploadedLineMesh]) -> None:
+    """release every uploaded chunk and empty the list"""
     uploaded: UploadedLineMesh
-    for uploaded in cache.meshes:
+    for uploaded in meshes:
         release_uploaded_line_mesh(uploaded)
-    cache.meshes.clear()
-    for uploaded in cache.shadow_meshes:
-        release_uploaded_line_mesh(uploaded)
-    cache.shadow_meshes.clear()
-    for uploaded in cache.flat_meshes:
-        release_uploaded_line_mesh(uploaded)
-    cache.flat_meshes.clear()
+    meshes.clear()
+
+
+def clear_line_mesh_cache(cache: LineMeshCache) -> None:
+    """drop gpu meshes and forget the keys"""
+    clear_uploaded_line_meshes(cache.meshes)
+    clear_uploaded_line_meshes(cache.shadow_meshes)
+    clear_uploaded_line_meshes(cache.flat_meshes)
     cache.key = None
+    cache.shadow_key = None
+    cache.flat_key = None
 
 
 def draw_uploaded_line_meshes(
@@ -493,19 +499,25 @@ def sync_line_mesh_cache(
 
 def sync_split_line_mesh_cache(
     cache: LineMeshCache,
-    key: object,
+    shadow_key: object,
+    flat_key: object,
     shadow_batch: LineBatch,
     flat_batch: LineBatch,
 ) -> None:
-    """rebuild separate shadow and flat meshes; always clears both batches"""
-    if cache.key == key:
+    """rebuild shadow and/or flat meshes when their keys change; clears batches"""
+    if cache.shadow_key != shadow_key:
+        clear_uploaded_line_meshes(cache.shadow_meshes)
+        cache.shadow_meshes = upload_line_batch(shadow_batch)
+        cache.shadow_key = shadow_key
+    else:
         clear_line_batch(shadow_batch)
+    if cache.flat_key != flat_key:
+        clear_uploaded_line_meshes(cache.flat_meshes)
+        cache.flat_meshes = upload_line_batch(flat_batch)
+        cache.flat_key = flat_key
+    else:
         clear_line_batch(flat_batch)
-        return
-    clear_line_mesh_cache(cache)
-    cache.shadow_meshes = upload_line_batch(shadow_batch)
-    cache.flat_meshes = upload_line_batch(flat_batch)
-    cache.key = key
+    cache.key = (cache.shadow_key, cache.flat_key)
 
 
 def draw_line_mesh_cache(cache: LineMeshCache, line: LineShader) -> None:

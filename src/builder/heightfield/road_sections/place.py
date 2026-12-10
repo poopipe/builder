@@ -47,6 +47,32 @@ def road_piece_child_id(
     return f"{usage_group_id}__piece__{polyline_id}__{index}"
 
 
+def road_piece_child_prefix(usage_group_id: str, polyline_id: str) -> str:
+    """id prefix for all piece children of one polyline under a usage group"""
+    return f"{usage_group_id}__piece__{polyline_id}__"
+
+
+def road_piece_child_ids_for_polylines(
+    nodes: dict[str, Node],
+    usage_group_id: str,
+    polyline_ids: Sequence[str],
+) -> list[str]:
+    """mesh child ids for the given polylines (any piece index)"""
+    prefixes: list[str] = [
+        road_piece_child_prefix(usage_group_id, polyline_id)
+        for polyline_id in polyline_ids
+    ]
+    if not prefixes:
+        return []
+    return [
+        node.id
+        for node in nodes.values()
+        if node.parent_id == usage_group_id
+        and node.mesh_id is not None
+        and any(node.id.startswith(prefix) for prefix in prefixes)
+    ]
+
+
 def placements_for_polyline(
     group: RoadUsageGroupRecipe, polyline_id: str
 ) -> tuple[RoadPiecePlacement, ...]:
@@ -69,6 +95,36 @@ def drop_placements(
         if placement.polyline_id not in drop
     )
     return replace(group, placements=kept)
+
+
+def refresh_placements_for_polylines(
+    group: RoadUsageGroupRecipe,
+    polyline_ids: Sequence[str],
+    catalog: RoadPartsCatalog | None,
+    *,
+    previously_placed: bool | None = None,
+) -> RoadUsageGroupRecipe:
+    """re-fit kit pieces after a geometry edit when those lines were placed
+
+    previously_placed: when set, overrides inferring from current placements
+    (needed after insert/split which already dropped the source id)
+    """
+    ids: list[str] = list(polyline_ids)
+    if not ids:
+        return group
+    selected: set[str] = set(ids)
+    had: bool
+    if previously_placed is not None:
+        had = previously_placed
+    else:
+        had = any(
+            placement.polyline_id in selected for placement in group.placements
+        )
+    if not had:
+        return group
+    if catalog is not None:
+        return place_polylines(group, ids, catalog)
+    return drop_placements(group, ids)
 
 
 def place_polylines(
@@ -151,13 +207,29 @@ def regenerate_road_piece_children(
     register_mesh: Callable[[MeshId, PreparedMesh], None],
     shader: Shader,
     heightmap_catalog: HeightmapCatalog | None = None,
+    polyline_ids: Sequence[str] | None = None,
 ) -> None:
-    """rebuild meshed piece children from the usage group's placements"""
+    """rebuild meshed piece children from placements
+
+    polyline_ids None: full group rebuild. otherwise only those lines' meshes
+    """
     group_node: Node | None = scene.nodes.get(usage_group_id)
     if group_node is None or group_node.road_usage_group is None:
         return
     group: RoadUsageGroupRecipe = group_node.road_usage_group
-    scene.remove_nodes(mesh_child_ids(scene.nodes, usage_group_id))
+    scope: set[str] | None
+    if polyline_ids is None:
+        scope = None
+        scene.remove_nodes(mesh_child_ids(scene.nodes, usage_group_id))
+    else:
+        scope = set(polyline_ids)
+        if not scope:
+            return
+        scene.remove_nodes(
+            road_piece_child_ids_for_polylines(
+                scene.nodes, usage_group_id, list(scope)
+            )
+        )
 
     heightfield: Heightfield | None = None
     size_x: float = 0.0
@@ -190,6 +262,8 @@ def regenerate_road_piece_children(
     by_polyline: dict[str, list[RoadPiecePlacement]] = {}
     placement: RoadPiecePlacement
     for placement in group.placements:
+        if scope is not None and placement.polyline_id not in scope:
+            continue
         by_polyline.setdefault(placement.polyline_id, []).append(placement)
 
     children: list[Node] = []

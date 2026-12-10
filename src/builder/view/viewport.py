@@ -48,6 +48,7 @@ from builder.heightfield.gpu import (
     draw_heightfields,
     unload_heightfield_gpu,
 )
+from builder.heightfield.gpu.terrain_shader import HeightfieldShadeMode
 from builder.heightfield.sculpt_stroke import draw_sculpt_brush_preview
 from builder.heightfield.heightmap_catalog import HeightmapCatalog
 from builder.heightfield.paint import tick_deferred_gpu_flush
@@ -56,8 +57,8 @@ from builder.heightfield.road_sections.overlay import draw_road_sections_overlay
 from builder.heightfield.road_sections.part_catalog import RoadPartsCatalog
 from builder.heightfield.road_sections.edit import set_usage_group_on_node
 from builder.heightfield.road_sections.place import (
-    drop_placements,
     regenerate_road_piece_children,
+    refresh_placements_for_polylines,
 )
 from builder.heightfield.road_sections.rasterize import (
     dirty_aabb_for_road_endpoints,
@@ -210,6 +211,9 @@ class Viewport:
         self.show_grid: bool = True
         self.show_heightfield_wireframe: bool = False
         self.show_sea_plane: bool = True
+        self.heightfield_shade_mode: HeightfieldShadeMode = (
+            HeightfieldShadeMode.default
+        )
         self.camera_drag: CameraDragState = CameraDragState()
         self.circle_radius_tool: CircleRadiusTool = CircleRadiusTool()
         self.road_height_tool: RoadHeightTool = RoadHeightTool()
@@ -258,10 +262,16 @@ class Viewport:
         node_ids: list[str],
         *,
         road_parts: RoadPartsCatalog | None = None,
+        restamp: bool = True,
     ) -> None:
-        """regen vector layers with prior∪current dirty, then clear prior"""
+        """regen vector layers with prior∪current dirty, then clear prior
+
+        restamp false: drop the prior dirty snapshot only (eg. layer y-only move)
+        """
         prior = self.vector_edit_prior_dirty
         self.vector_edit_prior_dirty = None
+        if not restamp:
+            return
         regenerate_vectors_touching(
             heightmap_catalog,
             self.nodes.nodes,
@@ -300,6 +310,13 @@ class Viewport:
     def toggle_heightfield_wireframe(self) -> None:
         """toggle heightfield solid vs wireframe draw"""
         self.show_heightfield_wireframe = not self.show_heightfield_wireframe
+
+    def toggle_heightfield_shade_mode(self) -> None:
+        """cycle default terrain shade vs sculpt-guide shade"""
+        if self.heightfield_shade_mode is HeightfieldShadeMode.default:
+            self.heightfield_shade_mode = HeightfieldShadeMode.sculpt_guide
+        else:
+            self.heightfield_shade_mode = HeightfieldShadeMode.default
 
     def toggle_sea_plane(self) -> None:
         """toggle sea plane visibility"""
@@ -497,7 +514,7 @@ class Viewport:
         *,
         endpoints: Sequence[RoadEndpointRef] | None = None,
     ) -> None:
-        """drop stale placements, journal, rebuild pieces (ribbon if flatten)"""
+        """re-fit placed pieces after vertex edit; rebuild meshes (ribbon if flatten)"""
         if not polyline_ids:
             self.road_vertex_prior_dirty = None
             return
@@ -505,8 +522,10 @@ class Viewport:
         if usage is None or usage.road_usage_group is None:
             self.road_vertex_prior_dirty = None
             return
-        cleared = drop_placements(usage.road_usage_group, list(polyline_ids))
-        updated_usage: Node = set_usage_group_on_node(usage, cleared)
+        refreshed = refresh_placements_for_polylines(
+            usage.road_usage_group, list(polyline_ids), road_parts
+        )
+        updated_usage: Node = set_usage_group_on_node(usage, refreshed)
         run_command(
             context,
             cmd_add_nodes,
@@ -525,6 +544,7 @@ class Viewport:
                 register_mesh=self.register_mesh,
                 shader=self.mesh_shader(),
                 heightmap_catalog=heightmap_catalog,
+                polyline_ids=list(polyline_ids),
             )
         if usage.road_usage_group.ribbon_flatten:
             from builder.heightfield.road_sections.rasterize import (
@@ -678,6 +698,7 @@ class Viewport:
                 node_colors=node_colors,
                 wireframe=self.show_heightfield_wireframe,
                 show_sea=self.show_sea_plane,
+                shade_mode=self.heightfield_shade_mode,
             )
         node: Node
         for node in self.nodes.nodes.values():

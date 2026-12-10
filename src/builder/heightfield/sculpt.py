@@ -24,6 +24,7 @@ from builder.heightfield.heightmap_catalog import (
     heightmap_buffer_from_samples,
     register_heightmap_asset,
 )
+from builder.heightfield.gpu.heightfield_gpu import HeightfieldGpuState
 from builder.heightfield.paint import (
     paint_resolution_for_heightfield,
     replace_heightmap_buffer,
@@ -257,8 +258,13 @@ def set_sculpt_layer_mode(
     mode: SculptHeightMode,
     *,
     cache_dir: Path,
+    heightfield_gpu: HeightfieldGpuState | None = None,
+    group_id: str | None = None,
 ) -> Heightfield:
-    """switch sculpt mode; convert buffers so the composited surface is preserved"""
+    """switch sculpt mode; convert buffers so the composited surface is preserved
+
+    when heightfield_gpu and group_id are set, convert on the gpu
+    """
     if layer_index < 0 or layer_index >= len(heightfield.edit_layers):
         return heightfield
     layer: HeightEditLayer = heightfield.edit_layers[layer_index]
@@ -269,14 +275,31 @@ def set_sculpt_layer_mode(
             return heightfield
     if source.mode is mode:
         return heightfield
-    converted: SculptHeightSource = convert_sculpt_buffers(
-        catalog,
-        heightfield,
-        layer_index,
-        source,
-        mode,
-        cache_dir=cache_dir,
-    )
+    converted: SculptHeightSource
+    if heightfield_gpu is not None and group_id is not None:
+        from builder.heightfield.gpu.sculpt_mode_convert import (
+            convert_sculpt_buffers_gpu,
+        )
+
+        converted = convert_sculpt_buffers_gpu(
+            heightfield_gpu,
+            catalog,
+            group_id,
+            heightfield,
+            layer_index,
+            source,
+            mode,
+            cache_dir=cache_dir,
+        )
+    else:
+        converted = convert_sculpt_buffers(
+            catalog,
+            heightfield,
+            layer_index,
+            source,
+            mode,
+            cache_dir=cache_dir,
+        )
     layers: list[HeightEditLayer] = list(heightfield.edit_layers)
     layers[layer_index] = replace(layer, height=converted)
     return replace(heightfield, edit_layers=tuple(layers))
@@ -295,6 +318,8 @@ def stamp_sculpt_layer(
     flatten_target: float | None,
     *,
     cache_dir: Path | None = None,
+    heightfield_gpu: HeightfieldGpuState | None = None,
+    group_id: str | None = None,
 ) -> tuple[bool, Heightfield]:
     """apply one metre brush stamp; flatten promotes delta layers to absolute+coverage"""
     if layer_index < 0 or layer_index >= len(heightfield.edit_layers):
@@ -323,6 +348,8 @@ def stamp_sculpt_layer(
             layer_index,
             SculptHeightMode.absolute,
             cache_dir=resolve_cache,
+            heightfield_gpu=heightfield_gpu,
+            group_id=group_id,
         )
         layer = heightfield.edit_layers[layer_index]
         match layer.height:
@@ -513,7 +540,10 @@ def stamp_sculpt_layer(
                         set_sample(height_buf, x, y, ref + (avg - ref) * mix)
                         set_sample(cov_buf, x, y, cov + (1.0 - cov) * mix)
 
-    touch_heightmap_buffer(catalog, source.heightmap_id)
+    dirty: tuple[int, int, int, int] = (x0, x1 + 1, y0, y1 + 1)
+    touch_heightmap_buffer(catalog, source.heightmap_id, dirty_texels=dirty)
     if cov_buf is not None and source.coverage_id is not None:
-        touch_heightmap_buffer(catalog, source.coverage_id)
+        touch_heightmap_buffer(
+            catalog, source.coverage_id, dirty_texels=dirty
+        )
     return (True, heightfield)

@@ -50,7 +50,7 @@ class RoadUsageGroupRecipe:
     ribbon_flatten: bool = False
 
 
-# fallback ribbon stamp radius (= full kit width) when catalogue has no entry
+# fallback full kit width metres when catalogue has no entry (stamp uses half)
 road_sections_ribbon_radius_m: float = 6.0
 # paint buffer edge cap (base can be 4k; ribbon does not need that density)
 road_sections_raster_max: int = 2048
