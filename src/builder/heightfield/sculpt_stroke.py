@@ -33,7 +33,6 @@ from builder.heightfield.sample import sample_buffer, sample_height
 from builder.heightfield.sculpt import stamp_sculpt_layer
 from builder.scene.scene import Scene
 from builder.scene.scene_types import Node
-from builder.ui.theme import ui_color_input_focus
 from builder.view.draw_cache import DrawCache, fill_world_matrix, sync_draw_cache
 
 
@@ -298,14 +297,13 @@ sculpt_preview_segments: int = 48
 def draw_sculpt_brush_preview(
     center: Vector3,
     radius_metres: float,
+    color: Color,
     *,
-    color: Color | None = None,
     segments: int = sculpt_preview_segments,
 ) -> None:
     """draw a horizontal ring at the brush footprint (slight y bias vs terrain)"""
     if radius_metres <= 0.0 or segments < 3:
         return
-    ring_color: Color = ui_color_input_focus if color is None else color
     y: float = center.y + sculpt_preview_y_bias
     i: int
     for i in range(segments):
@@ -321,4 +319,4 @@ def draw_sculpt_brush_preview(
             y,
             center.z + sin(a1) * radius_metres,
         )
-        draw_line_3d(p0, p1, ring_color)
+        draw_line_3d(p0, p1, color)

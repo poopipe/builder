@@ -1,4 +1,4 @@
-"""typed inspector controls reflected from params dataclasses"""
+"""typed Properties controls reflected from params dataclasses"""
 
 from __future__ import annotations
 
@@ -6,7 +6,14 @@ from dataclasses import dataclass, fields, replace
 from enum import IntEnum
 from typing import Any, get_type_hints
 
-from pyray import Rectangle
+from pyray import (
+    Font,
+    Rectangle,
+    Vector2,
+    draw_rectangle_lines_ex,
+    draw_rectangle_rec,
+    draw_text_ex,
+)
 
 from builder.generators.param_types import (
     BoolParam,
@@ -18,13 +25,29 @@ from builder.generators.param_types import (
     NameParam,
     clamp_range,
 )
+from builder.scene.scene_types import Node
+from builder.ui.text_field import TextEdit, draw_text_field
 from builder.ui.theme import (
     ui_button_gap,
     ui_button_height,
+    ui_color_border,
+    ui_color_panel,
+    ui_color_text,
     ui_font_size,
     ui_pad,
     ui_stepper_width,
 )
+from builder.ui.ui_state import UiState
+from builder.ui.widgets import (
+    Button,
+    draw_button,
+    draw_checkbox_with_label,
+    draw_radio_option,
+)
+
+# stable focus panel id for Properties tabs (generator + heightfield)
+properties_panel: str = "properties"
+group_header_height: float = float(ui_button_height)
 
 
 @dataclass(frozen=True)
@@ -81,7 +104,7 @@ def field_label(name: str) -> str:
 
 
 def control_key(control: ParamControl) -> str:
-    """stable focus id for one inspector control"""
+    """stable focus id for one Properties control"""
     match control:
         case Float3ComponentControl(name=name, component=component) | Int3ComponentControl(
             name=name, component=component
@@ -94,7 +117,7 @@ def control_key(control: ParamControl) -> str:
 
 
 def controls_from_params_type(params_type: type) -> tuple[ParamControl, ...]:
-    """reflect a params dataclass into typed inspector controls"""
+    """reflect a params dataclass into typed Properties controls"""
     hints: dict[str, Any] = get_type_hints(params_type)
     out: list[ParamControl] = []
     for field in fields(params_type):
@@ -128,7 +151,7 @@ def control_by_key(
     for control in controls:
         if control_key(control) == key:
             return control
-    raise KeyError(f"unknown inspector control {key!r}")
+    raise KeyError(f"unknown Properties control {key!r}")
 
 
 def vec3_component_label(param: Float3Param | Int3Param, component: str) -> str:
@@ -277,7 +300,7 @@ def write_control(params: Any, control: ParamControl, value: Any) -> Any:
 
 
 def format_control(control: ParamControl, value: Any) -> str:
-    """format a control value for the inspector text field"""
+    """format a control value for the Properties text field"""
     match control:
         case BoolControl():
             return "on" if value else "off"
@@ -296,7 +319,7 @@ def format_control(control: ParamControl, value: Any) -> str:
 
 
 def parse_control(control: ParamControl, text: str) -> Any | None:
-    """parse typed inspector text into a control value, or None if invalid"""
+    """parse typed Properties text into a control value, or None if invalid"""
     stripped: str = text.strip()
     if stripped == "":
         return None
@@ -412,3 +435,185 @@ def layout_control_row(
                 plus=plus,
             )
             return row, controls_y + float(ui_button_height) + ui_pad
+
+
+@dataclass(frozen=True)
+class GroupHeaderRect:
+    """collapse toggle for a contiguous run of grouped params"""
+
+    title: str
+    rect: Rectangle
+    expanded: bool
+
+
+@dataclass(frozen=True)
+class ParamLayout:
+    """laid-out params: group headers, visible rows, and content bottom edge"""
+
+    headers: tuple[GroupHeaderRect, ...]
+    rows: tuple[ParamRowRects, ...]
+    bottom: float
+
+
+def layout_params(
+    area: Rectangle, controls: tuple[ParamControl, ...], params: Any
+) -> ParamLayout:
+    """place Properties rows for reflected params controls"""
+    rows: list[ParamRowRects] = []
+    y: float = area.y + ui_pad + float(ui_font_size) + ui_pad
+    x: float = area.x + ui_pad
+    inner_w: float = area.width - ui_pad * 2
+    control: ParamControl
+    for control in controls:
+        row: ParamRowRects
+        row, y = layout_control_row(control, params, x, y, inner_w)
+        rows.append(row)
+    return ParamLayout((), tuple(rows), y)
+
+
+def toggle_properties_group(ui: UiState, title: str) -> None:
+    """expand or collapse a Properties param group"""
+    if title in ui.properties_collapsed:
+        ui.properties_collapsed.discard(title)
+    else:
+        ui.properties_collapsed.add(title)
+
+
+def append_group_header(
+    buttons: list[Button],
+    ui: UiState,
+    area: Rectangle,
+    y: float,
+    title: str,
+) -> tuple[Rectangle, float, bool]:
+    """append a collapse header button; return (rect, next_y, expanded)"""
+    x: float = area.x + ui_pad
+    inner_w: float = area.width - ui_pad * 2
+    rect: Rectangle = Rectangle(x, y, inner_w, group_header_height)
+    expanded: bool = title not in ui.properties_collapsed
+
+    def on_toggle(name: str = title) -> None:
+        ui.clear_focus()
+        toggle_properties_group(ui, name)
+
+    caret: str = "v" if expanded else ">"
+    buttons.append(
+        Button(
+            label=f"{caret}  {title}",
+            on_click=on_toggle,
+            rect=rect,
+            align_left=True,
+        )
+    )
+    return rect, y + group_header_height + ui_button_gap, expanded
+
+
+def sync_properties_focus(ui: UiState, group: Node | None) -> None:
+    """clear Properties draft/focus when the inspected group changes"""
+    if (
+        ui.heightfield_size_draft is not None
+        and (group is None or ui.heightfield_size_draft.group_id != group.id)
+    ):
+        ui.heightfield_size_draft = None
+    if ui.focus is None or ui.focus.panel != properties_panel:
+        return
+    if group is None or ui.focus.owner != group.id:
+        ui.clear_focus()
+
+
+def draw_properties_panel(
+    font: Font,
+    area: Rectangle,
+    ui: UiState,
+    *,
+    title: str,
+    group_id: str,
+    params: Any,
+    controls: tuple[ParamControl, ...],
+    buttons: list[Button],
+    rows: list[ParamRowRects],
+) -> None:
+    """draw Properties panel chrome, param rows, and buttons"""
+    draw_rectangle_rec(area, ui_color_panel)
+    draw_rectangle_lines_ex(
+        Rectangle(area.x, area.y, 1, area.height),
+        1,
+        ui_color_border,
+    )
+    draw_text_ex(
+        font,
+        title,
+        Vector2(area.x + ui_pad, area.y + ui_pad),
+        float(ui_font_size),
+        0,
+        ui_color_text,
+    )
+    row: ParamRowRects
+    for row in rows:
+        control: ParamControl = control_by_key(controls, row.key)
+        value: Any = read_control(params, control)
+        match control:
+            case BoolControl():
+                draw_checkbox_with_label(
+                    font,
+                    row.value,
+                    control_label(params, control),
+                    checked=bool(value),
+                )
+            case EnumControl() as enum_control:
+                draw_text_ex(
+                    font,
+                    control_label(params, control),
+                    Vector2(row.label.x, row.label.y),
+                    float(ui_font_size),
+                    0,
+                    ui_color_text,
+                )
+                options: tuple[IntEnum, ...] = enum_members(params, enum_control)
+                option_index: int
+                option_rect: Rectangle
+                for option_index, option_rect in enumerate(row.option_rects):
+                    member: IntEnum = options[option_index]
+                    draw_radio_option(
+                        font,
+                        option_rect,
+                        member.name.capitalize(),
+                        selected=int(value) == int(member),
+                    )
+            case (
+                IntControl()
+                | FloatControl()
+                | Float3ComponentControl()
+                | Int3ComponentControl()
+            ):
+                draw_text_ex(
+                    font,
+                    control_label(params, control),
+                    Vector2(row.label.x, row.label.y),
+                    float(ui_font_size),
+                    0,
+                    ui_color_text,
+                )
+                edit: TextEdit | None = ui.focused_edit(
+                    properties_panel, row.key, group_id
+                )
+                if edit is not None:
+                    draw_text_field(
+                        font,
+                        row.value,
+                        edit.text,
+                        focused=True,
+                        caret=edit.caret,
+                        mark=edit.mark,
+                    )
+                else:
+                    draw_text_field(
+                        font,
+                        row.value,
+                        format_control(control, value),
+                        focused=False,
+                        center_unfocused=True,
+                    )
+    button: Button
+    for button in buttons:
+        draw_button(button, font)

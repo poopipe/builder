@@ -19,13 +19,16 @@ from pyray import (
     is_mouse_button_pressed,
 )
 
+from builder.commands.command_context import CommandContext
+from builder.commands.edit import (
+    SetModifierParams,
+    SetModifierStack,
+    cmd_set_modifier_params,
+    cmd_set_modifier_stack,
+)
+from builder.commands.registry import run_command
 from builder.generators.generator_types import Generator, Modifier
 from builder.generators.param_types import NameParam
-from builder.generators.regenerate import (
-    set_generator_modifiers,
-    set_modifier_params,
-)
-from builder.heightfield.heightmap_catalog import HeightmapCatalog
 from builder.modifiers.modifier_types import ModifierSpec
 from builder.modifiers.project_heightfield import (
     ProjectHeightfieldParams,
@@ -40,7 +43,6 @@ from builder.modifiers.registry import (
 )
 from builder.scene.scene import Scene
 from builder.scene.scene_types import Node
-from builder.session_journal import SessionJournal
 from builder.ui.param_ui import (
     BoolControl,
     EnumControl,
@@ -158,64 +160,41 @@ def focus_modifier_control(
 
 
 def apply_modifier_control_edit(
-    scene: Scene,
+    context: CommandContext,
     group_id: str,
     index: int,
     params: Any,
     control: ParamControl,
     value: Any,
-    journal: SessionJournal | None = None,
-    *,
-    heightmap_catalog: HeightmapCatalog | None = None,
 ) -> None:
-    """write one modifier control and optionally journal the edit"""
-    if journal is not None:
-        journal.record(
-            "modifier_edit",
-            group_id=group_id,
-            modifier_index=index,
-            control=control_key(control),
-            value=value,
-        )
-    set_modifier_params(
-        scene,
-        group_id,
-        index,
-        write_control(params, control, value),
-        heightmap_catalog=heightmap_catalog,
+    """write one modifier control through the command layer"""
+    run_command(
+        context,
+        cmd_set_modifier_params,
+        SetModifierParams(
+            group_id, index, write_control(params, control, value)
+        ),
     )
 
 
 def apply_modifier_stack(
-    scene: Scene,
+    context: CommandContext,
     group_id: str,
     modifiers: tuple[Modifier, ...],
-    journal: SessionJournal | None = None,
     op: str = "set",
-    *,
-    heightmap_catalog: HeightmapCatalog | None = None,
 ) -> None:
-    """replace the modifier stack and optionally journal the change"""
-    if journal is not None:
-        journal.record(
-            "modifier_stack",
-            group_id=group_id,
-            op=op,
-            kinds=[modifier.kind for modifier in modifiers],
-            enabled=[modifier.enabled for modifier in modifiers],
-        )
-    set_generator_modifiers(
-        scene, group_id, modifiers, heightmap_catalog=heightmap_catalog
+    """replace the modifier stack through the command layer"""
+    run_command(
+        context,
+        cmd_set_modifier_stack,
+        SetModifierStack(group_id, modifiers, op=op),
     )
 
 
 def commit_modifiers_draft(
-    scene: Scene,
+    context: CommandContext,
     ui: UiState,
     group: Node,
-    journal: SessionJournal | None = None,
-    *,
-    heightmap_catalog: HeightmapCatalog | None = None,
 ) -> None:
     """apply the typed draft to its modifier control"""
     if ui.focus is None or ui.edit is None:
@@ -242,14 +221,12 @@ def commit_modifiers_draft(
     if parsed is None:
         return
     apply_modifier_control_edit(
-        scene,
+        context,
         group.id,
         index,
         modifier.params,
         control,
         parsed,
-        journal=journal,
-        heightmap_catalog=heightmap_catalog,
     )
 
 
@@ -282,13 +259,11 @@ def focus_modifier_key(scene: Scene, ui: UiState, group_id: str, key: str) -> No
 
 
 def handle_modifiers_typing(
+    context: CommandContext,
     scene: Scene,
     ui: UiState,
     group: Node,
     keys: Sequence[str],
-    journal: SessionJournal | None = None,
-    *,
-    heightmap_catalog: HeightmapCatalog | None = None,
 ) -> None:
     """commit on Enter, cancel on Escape, commit and step focus on Tab"""
     edit: TextEdit | None = ui.edit
@@ -307,9 +282,7 @@ def handle_modifiers_typing(
         next_key = field_after(keys, ui.focus.key, 1)
     elif action is TextAction.focus_prev:
         next_key = field_after(keys, ui.focus.key, -1)
-    commit_modifiers_draft(
-        scene, ui, group, journal=journal, heightmap_catalog=heightmap_catalog
-    )
+    commit_modifiers_draft(context, ui, group)
     if next_key is None:
         ui.clear_focus()
         return
@@ -317,13 +290,11 @@ def handle_modifiers_typing(
 
 
 def update_modifiers_panel(
+    context: CommandContext,
     scene: Scene,
     ui: UiState,
     area: Rectangle,
     group: Node,
-    journal: SessionJournal | None = None,
-    *,
-    heightmap_catalog: HeightmapCatalog | None = None,
 ) -> tuple[list[Button], list[ModifierPanelRow]]:
     """handle modifiers panel input; return buttons and row geometry"""
     generator: Generator | None = group.generator
@@ -345,14 +316,7 @@ def update_modifiers_panel(
                     continue
                 case _:
                     text_keys.append(f"mod:{mod_index}:{control_key(control)}")
-    handle_modifiers_typing(
-        scene,
-        ui,
-        group,
-        text_keys,
-        journal=journal,
-        heightmap_catalog=heightmap_catalog,
-    )
+    handle_modifiers_typing(context, scene, ui, group, text_keys)
     hf_ids: tuple[str, ...] = heightfield_node_ids(scene.nodes)
 
     x: float = area.x + ui_pad
@@ -368,34 +332,28 @@ def update_modifiers_panel(
     def on_add_noise() -> None:
         ui.clear_focus()
         apply_modifier_stack(
-            scene,
+            context,
             group.id,
             generator.modifiers + (make_modifier("noise_displace"),),
-            journal=journal,
             op="add",
-            heightmap_catalog=heightmap_catalog,
         )
 
     def on_add_translate() -> None:
         ui.clear_focus()
         apply_modifier_stack(
-            scene,
+            context,
             group.id,
             generator.modifiers + (make_modifier("template_translate"),),
-            journal=journal,
             op="add",
-            heightmap_catalog=heightmap_catalog,
         )
 
     def on_add_scale_local() -> None:
         ui.clear_focus()
         apply_modifier_stack(
-            scene,
+            context,
             group.id,
             generator.modifiers + (make_modifier("scale_local"),),
-            journal=journal,
             op="add",
-            heightmap_catalog=heightmap_catalog,
         )
 
     def on_add_project() -> None:
@@ -413,12 +371,10 @@ def update_modifiers_panel(
                 ),
             )
         apply_modifier_stack(
-            scene,
+            context,
             group.id,
             generator.modifiers + (project_mod,),
-            journal=journal,
             op="add",
-            heightmap_catalog=heightmap_catalog,
         )
 
     buttons.append(
@@ -466,12 +422,10 @@ def update_modifiers_panel(
             updated: list[Modifier] = list(generator.modifiers)
             updated[i] = replace(current, enabled=not current.enabled)
             apply_modifier_stack(
-                scene,
+                context,
                 group.id,
                 tuple(updated),
-                journal=journal,
                 op="enable",
-                heightmap_catalog=heightmap_catalog,
             )
 
         def move_up(i: int = index) -> None:
@@ -481,12 +435,10 @@ def update_modifiers_panel(
             updated = list(generator.modifiers)
             updated[i - 1], updated[i] = updated[i], updated[i - 1]
             apply_modifier_stack(
-                scene,
+                context,
                 group.id,
                 tuple(updated),
-                journal=journal,
                 op="move_up",
-                heightmap_catalog=heightmap_catalog,
             )
 
         def move_down(i: int = index) -> None:
@@ -496,12 +448,10 @@ def update_modifiers_panel(
             updated = list(generator.modifiers)
             updated[i + 1], updated[i] = updated[i], updated[i + 1]
             apply_modifier_stack(
-                scene,
+                context,
                 group.id,
                 tuple(updated),
-                journal=journal,
                 op="move_down",
-                heightmap_catalog=heightmap_catalog,
             )
 
         def remove_mod(i: int = index) -> None:
@@ -509,12 +459,10 @@ def update_modifiers_panel(
             updated = list(generator.modifiers)
             del updated[i]
             apply_modifier_stack(
-                scene,
+                context,
                 group.id,
                 tuple(updated),
-                journal=journal,
                 op="remove",
-                heightmap_catalog=heightmap_catalog,
             )
 
         enable_rect: Rectangle = Rectangle(x, y, inner_w, row_h)
@@ -569,14 +517,12 @@ def update_modifiers_panel(
                             read_control(modifier.params, bool_control)
                         )
                         apply_modifier_control_edit(
-                            scene,
+                            context,
                             group.id,
                             index,
                             modifier.params,
                             bool_control,
                             not current_bool,
-                            journal=journal,
-                            heightmap_catalog=heightmap_catalog,
                         )
                 case EnumControl() as enum_control:
                     if clicked:
@@ -591,14 +537,12 @@ def update_modifiers_panel(
                             if is_point_in_rect(mouse.x, mouse.y, option_rect):
                                 ui.clear_focus()
                                 apply_modifier_control_edit(
-                                    scene,
+                                    context,
                                     group.id,
                                     index,
                                     modifier.params,
                                     enum_control,
                                     options[option_index],
-                                    journal=journal,
-                                    heightmap_catalog=heightmap_catalog,
                                 )
                                 break
                 case NameControl() as name_control:
@@ -615,14 +559,12 @@ def update_modifiers_panel(
                         if next_id is None:
                             return
                         apply_modifier_control_edit(
-                            scene,
+                            context,
                             group.id,
                             i,
                             p,
                             c,
                             next_id,
-                            journal=journal,
-                            heightmap_catalog=heightmap_catalog,
                         )
 
                     def name_plus(
@@ -638,14 +580,12 @@ def update_modifiers_panel(
                         if next_id is None:
                             return
                         apply_modifier_control_edit(
-                            scene,
+                            context,
                             group.id,
                             i,
                             p,
                             c,
                             next_id,
-                            journal=journal,
-                            heightmap_catalog=heightmap_catalog,
                         )
 
                     buttons.append(
@@ -672,14 +612,12 @@ def update_modifiers_panel(
                         ui.clear_focus()
                         current: Any = read_control(p, c)
                         apply_modifier_control_edit(
-                            scene,
+                            context,
                             group.id,
                             i,
                             p,
                             c,
                             float(current) - control_step(p, c),
-                            journal=journal,
-                            heightmap_catalog=heightmap_catalog,
                         )
 
                     def step_plus(
@@ -690,14 +628,12 @@ def update_modifiers_panel(
                         ui.clear_focus()
                         current = read_control(p, c)
                         apply_modifier_control_edit(
-                            scene,
+                            context,
                             group.id,
                             i,
                             p,
                             c,
                             float(current) + control_step(p, c),
-                            journal=journal,
-                            heightmap_catalog=heightmap_catalog,
                         )
 
                     buttons.append(

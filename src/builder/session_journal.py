@@ -5,13 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import datetime, timezone
 from enum import Enum, IntEnum
 from pathlib import Path
 from typing import Any, TextIO
-
-from pyray import Transform
 
 from builder.heightfield.heightmap_catalog import HeightmapId
 from builder.scene.scene_types import MeshId
@@ -32,6 +30,24 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def is_transform_value(value: Any) -> bool:
+    """true for pyray Transform instances (constructor is not an isinstance type)"""
+    translation: Any = getattr(value, "translation", None)
+    rotation: Any = getattr(value, "rotation", None)
+    scale: Any = getattr(value, "scale", None)
+    if translation is None or rotation is None or scale is None:
+        return False
+    return (
+        hasattr(translation, "x")
+        and hasattr(translation, "y")
+        and hasattr(translation, "z")
+        and hasattr(rotation, "w")
+        and hasattr(scale, "x")
+        and hasattr(scale, "y")
+        and hasattr(scale, "z")
+    )
+
+
 def json_safe(value: Any) -> Any:
     """convert common domain values to json-serializable form"""
     if value is None or isinstance(value, (bool, int, float, str)):
@@ -50,12 +66,14 @@ def json_safe(value: Any) -> Any:
         return [json_safe(item) for item in value]
     if isinstance(value, dict):
         return {str(key): json_safe(item) for key, item in value.items()}
-    if isinstance(value, Transform):
+    if is_dataclass(value) and not isinstance(value, type):
+        return json_safe(asdict(value))
+    if is_transform_value(value):
         return transform_payload(value)
     return repr(value)
 
 
-def transform_payload(transform: Transform) -> dict[str, list[float]]:
+def transform_payload(transform: Any) -> dict[str, list[float]]:
     """json-friendly local transform components"""
     return {
         "translation": [
@@ -119,10 +137,14 @@ class SessionJournal:
         }
         key: str
         value: Any
-        for key, value in fields.items():
-            payload[key] = json_safe(value)
-        self._actions_file.write(json.dumps(payload, ensure_ascii=False) + "\n")
-        self._actions_file.flush()
+        try:
+            for key, value in fields.items():
+                payload[key] = json_safe(value)
+            self._actions_file.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            self._actions_file.flush()
+        except Exception as exc:
+            # journaling must not take down the session
+            log_exception("journal record failed", exc)
 
 
 def configure_error_logging(error_log_path: Path) -> None:

@@ -7,11 +7,10 @@ from builder.commands.command_context import (
     UiContext,
 )
 from builder.commands.commands_types import Command, CommandEntry, CommandItem
-from builder.commands.menus import menu_commands, panel_commands, all_commands
 from builder.commands.registry import (
-    CommandRegistry,
+    bind_command_items,
     bind_entry,
-    register_commands,
+    run_command,
 )
 
 __all__ = [
@@ -20,12 +19,9 @@ __all__ = [
     "Command",
     "CommandContext",
     "CommandEntry",
-    "CommandRegistry",
-    "menu_commands",
-    "panel_commands",
     "SceneContext",
     "UiContext",
-    "all_commands",
+    "bind_command_items",
     "bind_entry",
-    "register_commands",
+    "run_command",
 ]

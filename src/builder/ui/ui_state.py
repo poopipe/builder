@@ -65,8 +65,8 @@ class UiState:
     outliner_collapsed: set[str] = field(default_factory=set)
     # vector shapes already given a default collapsed state this session
     outliner_defaulted: set[str] = field(default_factory=set)
-    # titles of collapsed inspector param groups; Distribution starts open
-    inspector_collapsed: set[str] = field(
+    # titles of collapsed Properties param groups; Distribution starts open
+    properties_collapsed: set[str] = field(
         default_factory=lambda: {
             "Spacing",
             "Edge",

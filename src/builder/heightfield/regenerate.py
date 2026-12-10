@@ -85,7 +85,7 @@ def selected_heightfield_group(scene: Scene) -> Node | None:
 def selected_or_ancestor_heightfield_group(scene: Scene) -> Node | None:
     """return selected heightfield, or the heightfield ancestor of the selection
 
-    keeps inspector / layers panel live while editing vector points under it
+    keeps Properties / layers panel live while editing vector points under it
     """
     direct: Node | None = selected_heightfield_group(scene)
     if direct is not None:

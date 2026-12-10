@@ -38,7 +38,7 @@ from builder.ui.widgets import (
     is_point_in_rect,
     update_buttons,
 )
-from builder.view.viewport import OrbitState
+from builder.view.orbit_state import OrbitState
 
 zoom_panel: str = "zoom"
 zoom_field_key: str = "speed"

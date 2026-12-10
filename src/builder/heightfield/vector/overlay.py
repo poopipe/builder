@@ -80,7 +80,6 @@ from builder.heightfield.vector.vector_types import (
 from builder.scene.scene_types import Node, NodeRole
 from builder.scene.transforms import world_matrix
 from builder.scene.visibility import node_effectively_visible
-from builder.ui.color_palette import palette_color
 
 
 overlay_color: Color = Color(80, 200, 255, 220)
@@ -786,6 +785,7 @@ def draw_vector_overlays(
     line_batch: LineBatch,
     selected_ids: Sequence[str] = (),
     *,
+    node_colors: dict[str, Color | None],
     heightfield_gpu: HeightfieldGpuState | None = None,
     cache: VectorOverlayCache | None = None,
     revision: int = 0,
@@ -916,7 +916,7 @@ def draw_vector_overlays(
             hf_world,
             viewport_height_px,
             detail=detail,
-            line_color=palette_color(shape_flat.color_index),
+            line_color=node_colors.get(shape_flat.id),
             cache=cache,
             revision=revision,
         )

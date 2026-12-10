@@ -19,7 +19,7 @@ from builder.ui.dock import DockPanel
 from builder.ui.file_browser import FileBrowserPurpose, FileBrowserState
 from builder.view.gizmo import GizmoState
 from builder.view.prepare_mesh import PreparedMesh
-from builder.view.viewport import OrbitState
+from builder.view.orbit_state import OrbitState
 from pyray import Shader
 
 

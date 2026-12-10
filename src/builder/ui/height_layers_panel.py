@@ -24,6 +24,16 @@ from pyray import (
     is_mouse_button_released,
 )
 
+from builder.commands.command_context import CommandContext
+from builder.commands.edit import (
+    AddNodesEdit,
+    RemoveNodesEdit,
+    SetHeightfieldRecipe,
+    cmd_add_nodes,
+    cmd_remove_nodes,
+    cmd_set_heightfield,
+)
+from builder.commands.registry import run_command
 from builder.generators.param_types import FloatParam
 from builder.heightfield.heightfield_types import (
     CatalogHeightSource,
@@ -42,10 +52,10 @@ from builder.heightfield.heightfield_types import (
     move_edit_layer,
 )
 from builder.heightfield.heightmap_catalog import HeightmapAsset, HeightmapCatalog
-from builder.heightfield.regenerate import HeightfieldSceneHost, set_heightfield
+from builder.scene.scene import Scene
 from builder.scene.scene_types import Node
 from builder.scene.selection import subtree_ids
-from builder.session_journal import SessionJournal, log_exception
+from builder.session_journal import log_exception
 from builder.ui.file_browser import (
     FileBrowserPurpose,
     make_heightfield_fbx_export_browser,
@@ -53,7 +63,7 @@ from builder.ui.file_browser import (
     make_heightmap_export_browser,
     remembered_browser_directory,
 )
-from builder.ui.inspector import set_heightfield_edit_layers
+from builder.ui.heightfield_panel import set_heightfield_edit_layers
 from builder.ui.text_field import (
     FieldId,
     TextAction,
@@ -350,15 +360,13 @@ def sync_height_layers_selection(ui: UiState, group: Node | None) -> None:
 
 
 def set_selected_layer_float(
-    host: HeightfieldSceneHost,
-    catalog: HeightmapCatalog,
+    context: CommandContext,
     ui: UiState,
     group_id: str,
     heightfield: Heightfield,
     layer_index: int,
     field: LayerEditFloat,
     value: float,
-    journal: SessionJournal | None = None,
 ) -> None:
     """set one float on the selected edit layer and regenerate"""
     if layer_index < 0 or layer_index >= len(heightfield.edit_layers):
@@ -366,31 +374,26 @@ def set_selected_layer_float(
     layers: list[HeightEditLayer] = list(heightfield.edit_layers)
     layers[layer_index] = apply_layer_float(layers[layer_index], field, value)
     set_heightfield_edit_layers(
-        host, catalog, ui, group_id, heightfield, tuple(layers), journal=journal
+        context, ui, group_id, heightfield, tuple(layers)
     )
 
 
 def set_base_height_float(
-    host: HeightfieldSceneHost,
-    catalog: HeightmapCatalog,
+    context: CommandContext,
     ui: UiState,
     group_id: str,
     heightfield: Heightfield,
     field: BaseHeightFloat,
     value: float,
-    journal: SessionJournal | None = None,
 ) -> None:
     """set base height min or max and regenerate"""
-    if journal is not None:
-        journal.record(
-            "heightfield_base_height",
-            group_id=group_id,
-            field=field.name,
-            value=value,
-        )
     updated: Heightfield = apply_base_height_float(heightfield, field, value)
     try:
-        set_heightfield(host, catalog, group_id, updated)
+        run_command(
+            context,
+            cmd_set_heightfield,
+            SetHeightfieldRecipe(group_id, updated),
+        )
     except ValueError as exc:
         log_exception("heightfield base height edit failed", exc)
         ui.status = str(exc)
@@ -399,12 +402,10 @@ def set_base_height_float(
 
 
 def update_height_layers_panel(
-    host: HeightfieldSceneHost,
-    catalog: HeightmapCatalog,
+    context: CommandContext,
     ui: UiState,
     area: Rectangle,
     group: Node | None,
-    journal: SessionJournal | None = None,
 ) -> tuple[
     list[LayerListRow],
     list[LayerFloatRow],
@@ -418,6 +419,8 @@ def update_height_layers_panel(
     float_rows: list[LayerFloatRow] = []
     blend_label: Rectangle | None = None
     sync_height_layers_selection(ui, group)
+    catalog: HeightmapCatalog = context.application.heightmap_catalog
+    scene: Scene = context.scene.nodes
 
     if group is None or group.heightfield is None:
         return list_rows, float_rows, buttons, blend_label, "Select a heightfield"
@@ -521,30 +524,40 @@ def update_height_layers_panel(
 
     def replace_layers(new_layers: tuple[HeightEditLayer, ...]) -> None:
         set_heightfield_edit_layers(
-            host,
-            catalog,
+            context,
             ui,
             group_id,
             heightfield,
             new_layers,
-            journal=journal,
+        )
+
+    def commit_heightfield(updated: Heightfield) -> None:
+        run_command(
+            context,
+            cmd_set_heightfield,
+            SetHeightfieldRecipe(group_id, updated),
+        )
+
+    def commit_added_nodes(new_nodes: list[Node]) -> None:
+        run_command(
+            context,
+            cmd_add_nodes,
+            AddNodesEdit(tuple(new_nodes)),
         )
 
     def add_paint_layer() -> None:
         from builder.heightfield.paint import append_paint_edit_layer
-        from builder.heightfield.regenerate import set_heightfield
 
         ui.clear_focus()
         cache_dir: Path = Path.cwd() / "heightmaps"
         updated: Heightfield = append_paint_edit_layer(
             catalog, heightfield, cache_dir=cache_dir
         )
-        set_heightfield(host, catalog, group_id, updated)
+        commit_heightfield(updated)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added paint layer"
 
     def add_sculpt_layer() -> None:
-        from builder.heightfield.regenerate import set_heightfield
         from builder.heightfield.sculpt import append_sculpt_edit_layer
 
         ui.clear_focus()
@@ -552,12 +565,11 @@ def update_height_layers_panel(
         updated = append_sculpt_edit_layer(
             catalog, heightfield, cache_dir=cache_dir
         )
-        set_heightfield(host, catalog, group_id, updated)
+        commit_heightfield(updated)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added sculpt layer"
 
     def add_vector_layer() -> None:
-        from builder.heightfield.regenerate import set_heightfield
         from builder.heightfield.vector.edit import append_vector_edit_layer
 
         ui.clear_focus()
@@ -568,13 +580,12 @@ def update_height_layers_panel(
             group_id,
             cache_dir=cache_dir,
         )
-        host.add_nodes(new_nodes)
-        set_heightfield(host, catalog, group_id, updated)
+        commit_added_nodes(new_nodes)
+        commit_heightfield(updated)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added vector layer"
 
     def add_vector_sculpt_layer() -> None:
-        from builder.heightfield.regenerate import set_heightfield
         from builder.heightfield.vector.edit import (
             append_vector_sculpt_edit_layer,
         )
@@ -587,13 +598,12 @@ def update_height_layers_panel(
             group_id,
             cache_dir=cache_dir,
         )
-        host.add_nodes(new_nodes)
-        set_heightfield(host, catalog, group_id, updated)
+        commit_added_nodes(new_nodes)
+        commit_heightfield(updated)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added vector sculpt layer"
 
     def add_road_layer() -> None:
-        from builder.heightfield.regenerate import set_heightfield
         from builder.heightfield.vector.edit import (
             append_vector_road_edit_layer,
         )
@@ -606,13 +616,12 @@ def update_height_layers_panel(
             group_id,
             cache_dir=cache_dir,
         )
-        host.add_nodes(new_nodes)
-        set_heightfield(host, catalog, group_id, updated)
+        commit_added_nodes(new_nodes)
+        commit_heightfield(updated)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added road layer"
 
     def add_road_sections_layer() -> None:
-        from builder.heightfield.regenerate import set_heightfield
         from builder.heightfield.road_sections.edit import (
             append_road_sections_edit_layer,
         )
@@ -625,8 +634,8 @@ def update_height_layers_panel(
             group_id,
             cache_dir=cache_dir,
         )
-        host.add_nodes(new_nodes)
-        set_heightfield(host, catalog, group_id, updated)
+        commit_added_nodes(new_nodes)
+        commit_heightfield(updated)
         ui.height_layers_selected_index = len(updated.edit_layers) - 1
         ui.status = "Added road sections layer"
 
@@ -786,14 +795,12 @@ def update_height_layers_panel(
                             )
                             if base_parsed is not None:
                                 set_base_height_float(
-                                    host,
-                                    catalog,
+                                    context,
                                     ui,
                                     group_id,
                                     heightfield,
                                     base_focus,
                                     base_parsed,
-                                    journal=journal,
                                 )
                         if base_action is TextAction.commit:
                             ui.clear_focus()
@@ -810,7 +817,7 @@ def update_height_layers_panel(
                                     parse_base_height_float_key(next_base_key)
                                 )
                                 if next_base is not None:
-                                    live_base: Node | None = host.nodes.nodes.get(
+                                    live_base: Node | None = scene.nodes.get(
                                         group_id
                                     )
                                     live_hf: Heightfield = heightfield
@@ -844,7 +851,7 @@ def update_height_layers_panel(
                                     parse_base_height_float_key(prev_base_key)
                                 )
                                 if prev_base is not None:
-                                    live_base = host.nodes.nodes.get(group_id)
+                                    live_base = scene.nodes.get(group_id)
                                     live_hf = heightfield
                                     if (
                                         live_base is not None
@@ -864,7 +871,7 @@ def update_height_layers_panel(
                                         )
                                     )
 
-        live_base_group: Node | None = host.nodes.nodes.get(group_id)
+        live_base_group: Node | None = scene.nodes.get(group_id)
         if (
             live_base_group is not None
             and live_base_group.heightfield is not None
@@ -906,14 +913,12 @@ def update_height_layers_panel(
                 ui.clear_focus()
                 current: float = base_height_float_value(hf, f)
                 set_base_height_float(
-                    host,
-                    catalog,
+                    context,
                     ui,
                     group_id,
                     hf,
                     f,
                     current - layer_float_step(f),
-                    journal=journal,
                 )
 
             def base_field_plus(
@@ -923,14 +928,12 @@ def update_height_layers_panel(
                 ui.clear_focus()
                 current = base_height_float_value(hf, f)
                 set_base_height_float(
-                    host,
-                    catalog,
+                    context,
                     ui,
                     group_id,
                     hf,
                     f,
                     current + layer_float_step(f),
-                    journal=journal,
                 )
 
             buttons.append(
@@ -1010,7 +1013,6 @@ def update_height_layers_panel(
                 current_mode = SculptHeightMode.delta
 
         def toggle_sculpt_mode() -> None:
-            from builder.heightfield.regenerate import set_heightfield
             from builder.heightfield.sculpt import set_sculpt_layer_mode
 
             ui.clear_focus()
@@ -1027,7 +1029,7 @@ def update_height_layers_panel(
                 next_mode,
                 cache_dir=cache_dir,
             )
-            set_heightfield(host, catalog, group_id, updated)
+            commit_heightfield(updated)
             ui.status = f"Sculpt mode: {next_mode.name}"
 
         buttons.append(
@@ -1157,15 +1159,13 @@ def update_height_layers_panel(
                         parsed: float | None = parse_layer_float(ui.edit.text)
                         if parsed is not None:
                             set_selected_layer_float(
-                                host,
-                                catalog,
+                                context,
                                 ui,
                                 group_id,
                                 heightfield,
                                 selected_index,
                                 focus_field,
                                 parsed,
-                                journal=journal,
                             )
                     if action is TextAction.commit:
                         ui.clear_focus()
@@ -1178,7 +1178,7 @@ def update_height_layers_panel(
                             next_key: str = text_keys[(ki + 1) % len(text_keys)]
                             next_field = parse_layer_float_key(next_key)
                             if next_field is not None:
-                                refreshed: Node | None = host.nodes.nodes.get(group_id)
+                                refreshed: Node | None = scene.nodes.get(group_id)
                                 live: HeightEditLayer = selected
                                 if (
                                     refreshed is not None
@@ -1208,7 +1208,7 @@ def update_height_layers_panel(
                             prev_key: str = text_keys[(ki - 1) % len(text_keys)]
                             prev_field = parse_layer_float_key(prev_key)
                             if prev_field is not None:
-                                refreshed = host.nodes.nodes.get(group_id)
+                                refreshed = scene.nodes.get(group_id)
                                 live = selected
                                 if (
                                     refreshed is not None
@@ -1231,7 +1231,7 @@ def update_height_layers_panel(
                                 )
 
     # re-read after possible commit
-    live_group: Node | None = host.nodes.nodes.get(group_id)
+    live_group: Node | None = scene.nodes.get(group_id)
     if live_group is not None and live_group.heightfield is not None:
         heightfield = live_group.heightfield
         if selected_index < len(heightfield.edit_layers):
@@ -1271,15 +1271,13 @@ def update_height_layers_panel(
             ui.clear_focus()
             current: float = layer_float_value(hf.edit_layers[index], f)
             set_selected_layer_float(
-                host,
-                catalog,
+                context,
                 ui,
                 group_id,
                 hf,
                 index,
                 f,
                 current - layer_float_step(f),
-                journal=journal,
             )
 
         def field_plus(
@@ -1290,15 +1288,13 @@ def update_height_layers_panel(
             ui.clear_focus()
             current = layer_float_value(hf.edit_layers[index], f)
             set_selected_layer_float(
-                host,
-                catalog,
+                context,
                 ui,
                 group_id,
                 hf,
                 index,
                 f,
                 current + layer_float_step(f),
-                journal=journal,
             )
 
         buttons.append(Button(label="-", on_click=field_minus, rect=minus_rect))
@@ -1316,25 +1312,24 @@ def update_height_layers_panel(
         ui.clear_focus()
         layers = list(heightfield.edit_layers)
         removed: HeightEditLayer = layers[selected_index]
+        remove_ids: list[str] = []
         match removed.height:
             case VectorHeightSource(layer_node_id=layer_node_id):
-                host.nodes.remove_nodes(
-                    subtree_ids(host.nodes.nodes, [layer_node_id])
-                )
+                remove_ids = subtree_ids(scene.nodes, [layer_node_id])
             case VectorSculptHeightSource(layer_node_id=layer_node_id):
-                host.nodes.remove_nodes(
-                    subtree_ids(host.nodes.nodes, [layer_node_id])
-                )
+                remove_ids = subtree_ids(scene.nodes, [layer_node_id])
             case VectorRoadHeightSource(layer_node_id=layer_node_id):
-                host.nodes.remove_nodes(
-                    subtree_ids(host.nodes.nodes, [layer_node_id])
-                )
+                remove_ids = subtree_ids(scene.nodes, [layer_node_id])
             case RoadSectionsHeightSource(layer_node_id=layer_node_id):
-                host.nodes.remove_nodes(
-                    subtree_ids(host.nodes.nodes, [layer_node_id])
-                )
+                remove_ids = subtree_ids(scene.nodes, [layer_node_id])
             case _:
                 pass
+        if remove_ids:
+            run_command(
+                context,
+                cmd_remove_nodes,
+                RemoveNodesEdit(tuple(remove_ids)),
+            )
         del layers[selected_index]
         ui.height_layers_selected_index = None if len(layers) == 0 else min(
             selected_index, len(layers) - 1
@@ -1349,13 +1344,11 @@ def update_height_layers_panel(
             layers[selected_index], enabled=not layers[selected_index].enabled
         )
         set_heightfield_edit_layers(
-            host,
-            catalog,
+            context,
             ui,
             group_id,
             heightfield,
             tuple(layers),
-            journal=journal,
             restamp=False,
         )
 

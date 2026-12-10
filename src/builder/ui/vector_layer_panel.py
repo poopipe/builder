@@ -1,4 +1,4 @@
-"""inspector for a selected vector layer: add shapes by kind"""
+"""panel for a selected vector layer: add shapes by kind"""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def selected_vector_layer_group(scene: Scene) -> Node | None:
     return node
 
 
-def update_vector_layer_inspector(
+def update_vector_layer_panel(
     scene: Scene,
     catalog: HeightmapCatalog,
     ui: UiState,
@@ -103,13 +103,13 @@ def update_vector_layer_inspector(
     return buttons
 
 
-def draw_vector_layer_inspector(
+def draw_vector_layer_panel(
     font: Font,
     area: Rectangle,
     layer_node: Node,
     buttons: list[Button],
 ) -> None:
-    """draw vector layer inspector chrome and add-shape buttons"""
+    """draw vector layer panel chrome and add-shape buttons"""
     title: str = layer_node.name if layer_node.name != "" else "Vector"
     draw_rectangle_rec(area, ui_color_panel)
     draw_rectangle_lines_ex(

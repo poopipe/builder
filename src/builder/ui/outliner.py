@@ -25,6 +25,16 @@ from pyray import (
     measure_text_ex,
 )
 
+from builder.commands.command_context import CommandContext
+from builder.commands.edit import (
+    MoveSiblingBeforeEdit,
+    SetNodeRecipe,
+    SetSelectionEdit,
+    cmd_move_sibling_before,
+    cmd_set_node,
+    cmd_set_selection,
+)
+from builder.commands.registry import run_command
 from builder.generators.registry import get_spec
 from builder.heightfield.heightmap_catalog import HeightmapCatalog
 from builder.heightfield.vector.rasterize import (
@@ -33,6 +43,7 @@ from builder.heightfield.vector.rasterize import (
 )
 from builder.heightfield.vector.registry import get_vector_shape_spec
 from builder.meshes.mesh_catalog import MeshAsset, MeshCatalog
+from builder.scene.order import move_sibling_before as order_move_sibling_before
 from builder.scene.order import sibling_ids
 from builder.scene.scene import Scene
 from builder.scene.scene_types import Node, NodeRole
@@ -204,13 +215,19 @@ def flatten_groups(
     return result
 
 
-def commit_outliner_rename(scene: Scene, ui: UiState) -> None:
+def commit_outliner_rename(
+    context: CommandContext, scene: Scene, ui: UiState
+) -> None:
     """write the in-progress rename to its node, then drop focus"""
     if ui.focus is None or ui.edit is None or ui.focus.panel != outliner_panel:
         return
     node: Node | None = scene.nodes.get(ui.focus.owner)
     if node is not None:
-        scene.set_node(replace(node, name=ui.edit.text.strip()))
+        run_command(
+            context,
+            cmd_set_node,
+            SetNodeRecipe(replace(node, name=ui.edit.text.strip())),
+        )
     ui.clear_focus()
 
 
@@ -220,7 +237,9 @@ def begin_outliner_rename(ui: UiState, node: Node) -> None:
     ui.edit = begin_edit(group_display_name(node))
 
 
-def handle_outliner_typing(scene: Scene, ui: UiState) -> None:
+def handle_outliner_typing(
+    context: CommandContext, scene: Scene, ui: UiState
+) -> None:
     """apply keyboard input to the focused rename field"""
     if ui.focus is None or ui.edit is None or ui.focus.panel != outliner_panel:
         return
@@ -233,7 +252,7 @@ def handle_outliner_typing(scene: Scene, ui: UiState) -> None:
     if action is TextAction.cancel:
         ui.clear_focus()
         return
-    commit_outliner_rename(scene, ui)
+    commit_outliner_rename(context, scene, ui)
 
 
 def sync_outliner_focus(scene: Scene, ui: UiState) -> None:
@@ -266,7 +285,9 @@ def default_collapse_vector_shapes(
         ui.outliner_collapsed.add(node.id)
 
 
-def click_row(scene: Scene, ui: UiState, node: Node) -> None:
+def click_row(
+    context: CommandContext, scene: Scene, ui: UiState, node: Node
+) -> None:
     """select or rename a group, detecting a double-click on the same row"""
     now: float = get_time()
     is_double: bool = (
@@ -276,25 +297,38 @@ def click_row(scene: Scene, ui: UiState, node: Node) -> None:
     ui.outliner_click_id = node.id
     ui.outliner_click_time = now
     if ui.focus is not None and ui.focus.panel == outliner_panel:
-        commit_outliner_rename(scene, ui)
+        commit_outliner_rename(context, scene, ui)
     if is_double:
         begin_outliner_rename(ui, node)
         return
     if ctrl_held():
-        scene.toggle_selection(node.id)
-    else:
-        scene.set_selection([node.id])
-
-
-def toggle_node_visible(scene: Scene, node: Node) -> None:
-    """flip a node's own visible flag; children keep theirs"""
-    scene.set_node(replace(node, visible=not node.visible))
-    if scene.journal is not None:
-        scene.journal.record(
-            "toggle_node_visible",
-            node_id=node.id,
-            visible=not node.visible,
+        next_ids: list[str] = list(scene.selected_ids)
+        if node.id in next_ids:
+            next_ids.remove(node.id)
+        else:
+            next_ids.append(node.id)
+        run_command(
+            context,
+            cmd_set_selection,
+            SetSelectionEdit(tuple(next_ids)),
         )
+    else:
+        run_command(
+            context,
+            cmd_set_selection,
+            SetSelectionEdit((node.id,)),
+        )
+
+
+def toggle_node_visible(
+    context: CommandContext, node: Node
+) -> None:
+    """flip a node's own visible flag; children keep theirs"""
+    run_command(
+        context,
+        cmd_set_node,
+        SetNodeRecipe(replace(node, visible=not node.visible)),
+    )
 
 
 def open_node_color_palette(
@@ -310,22 +344,21 @@ def open_node_color_palette(
 
 
 def set_node_color_index(
-    scene: Scene, node_id: str, color_index: int | None
+    context: CommandContext, scene: Scene, node_id: str, color_index: int | None
 ) -> None:
     """assign or clear a node's palette color"""
     node: Node | None = scene.nodes.get(node_id)
     if node is None:
         return
-    scene.set_node(replace(node, color_index=color_index))
-    if scene.journal is not None:
-        scene.journal.record(
-            "set_node_color",
-            node_id=node_id,
-            color_index=color_index,
-        )
+    run_command(
+        context,
+        cmd_set_node,
+        SetNodeRecipe(replace(node, color_index=color_index)),
+    )
 
 
 def update_outliner(
+    context: CommandContext,
     scene: Scene,
     ui: UiState,
     area: Rectangle,
@@ -338,7 +371,7 @@ def update_outliner(
     heightfield_gpu: object | None = None,
 ) -> tuple[list[OutlinerRow], list[Button]]:
     """lay out the header buttons and group rows; handle scroll, clicks, rename"""
-    handle_outliner_typing(scene, ui)
+    handle_outliner_typing(context, scene, ui)
     default_collapse_vector_shapes(scene.nodes, ui)
 
     inner_w: float = area.width - ui_pad * 2.0
@@ -465,7 +498,7 @@ def update_outliner(
             if is_point_in_rect(mouse.x, mouse.y, color_rect):
                 open_node_color_palette(ui, node, color_rect)
             elif is_point_in_rect(mouse.x, mouse.y, visibility_rect):
-                toggle_node_visible(scene, node)
+                toggle_node_visible(context, node)
             elif has_children and is_point_in_rect(mouse.x, mouse.y, caret_rect):
                 toggle_collapsed(ui, node.id)
             elif vector_shape_reorderable(scene.nodes, node):
@@ -475,7 +508,7 @@ def update_outliner(
                 ui.outliner_drop_before_id = None
                 ui.outliner_drop_valid = False
             else:
-                click_row(scene, ui, node)
+                click_row(context, scene, ui, node)
         rows.append(row)
 
     if ui.outliner_drag_id is not None:
@@ -534,7 +567,17 @@ def update_outliner(
             drop_before: str | None = ui.outliner_drop_before_id
             clear_outliner_drag(ui)
             if moved and drop_valid:
-                if scene.move_sibling_before(drag_id, drop_before):
+                if (
+                    order_move_sibling_before(
+                        scene.nodes, drag_id, drop_before
+                    )
+                    is not None
+                ):
+                    run_command(
+                        context,
+                        cmd_move_sibling_before,
+                        MoveSiblingBeforeEdit(drag_id, drop_before),
+                    )
                     layer_id: str | None = find_vector_layer_ancestor(
                         scene.nodes, drag_id
                     )
@@ -553,7 +596,7 @@ def update_outliner(
             elif not moved:
                 released_node: Node | None = scene.nodes.get(drag_id)
                 if released_node is not None:
-                    click_row(scene, ui, released_node)
+                    click_row(context, scene, ui, released_node)
 
     # paint insert markers on sibling rows for the active drop target
     if (

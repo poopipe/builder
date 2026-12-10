@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Protocol
 
-from builder.commands.command_context import CommandContext
 from builder.generators.generator_types import MeshPattern
 from builder.generators.regenerate import regenerate_group
 from builder.heightfield.height_raw_cache import write_height_raw_cache
@@ -13,15 +14,17 @@ from builder.heightfield.heightfield_types import Heightfield
 from builder.heightfield.heightmap_catalog import (
     HeightmapAsset,
     HeightmapBuffer,
+    HeightmapCatalog,
     clear_heightmap_catalog,
     ensure_heightmap_buffer,
     register_heightmap_asset,
 )
+from builder.heightfield.road_sections.part_catalog import RoadPartsCatalog
 from builder.heightfield.road_sections.place import regenerate_road_piece_children
 from builder.heightfield.height_image_types import HeightSampleType
 from builder.heightfield.paint import decoded_f32_from_buffer
 from builder.heightfield.regenerate import regenerate_heightfield
-from builder.io.mesh_import import ImportedMesh, mesh_id_for_import
+from builder.io.mesh_import import ImportedMesh, MeshImporter, mesh_id_for_import
 from builder.io.scene_format import (
     scene_format_version,
     SceneCameraState,
@@ -32,7 +35,7 @@ from builder.io.scene_format import (
     nodes_for_save,
 )
 from builder.ui.dock import DockPanel
-from pyray import Vector3
+from pyray import Shader, Vector3
 from builder.meshes.mesh_catalog import (
     MeshAsset,
     MeshAssetKind,
@@ -40,11 +43,106 @@ from builder.meshes.mesh_catalog import (
     default_mesh_catalog,
     register_mesh_asset,
 )
+from builder.scene.scene import Scene
 from builder.scene.scene_types import builtin_cube, MeshId, Node
 from builder.session_journal import log_exception
 from builder.ui.file_browser import FileBrowserPurpose
 from builder.ui.zoom_bar import clamp_zoom_speed
 from builder.view.orbit_move import clamp_move_speed, clamp_view_distance
+from builder.view.prepare_mesh import PreparedMesh
+from builder.view.orbit_state import OrbitState
+
+
+class SceneIoApplication(Protocol):
+    """session fields required by save/load"""
+
+    importer: MeshImporter
+    mesh_catalog: MeshCatalog
+    heightmap_catalog: HeightmapCatalog
+    road_parts: RoadPartsCatalog
+    active_mesh_id: MeshId
+    scene_path: Path | None
+
+
+class SceneIoScene(Protocol):
+    """scene host surface required by save/load"""
+
+    nodes: Scene
+    orbit: OrbitState
+
+    def add_nodes(self, nodes: Sequence[Node]) -> None:
+        """insert or replace scene nodes"""
+        ...
+
+    def clear_nodes(self) -> None:
+        """remove every scene node"""
+        ...
+
+    def register_imported_mesh(self, imported: ImportedMesh) -> MeshId:
+        """upload and register an imported mesh; return its mesh id"""
+        ...
+
+    def register_mesh(self, mesh_id: MeshId, prepared: PreparedMesh) -> None:
+        """insert or replace a prepared mesh in the mesh table"""
+        ...
+
+    def unload_mesh(self, mesh_id: MeshId) -> None:
+        """unload one prepared mesh if present"""
+        ...
+
+    def has_mesh(self, mesh_id: MeshId) -> bool:
+        """true when the mesh table already has this id"""
+        ...
+
+    def clear_non_builtin_meshes(self) -> None:
+        """unload imported meshes; keep builtins"""
+        ...
+
+    def rebind_mesh_id(self, from_id: MeshId, to_id: MeshId) -> None:
+        """rename a prepared mesh id"""
+        ...
+
+    def mesh_shader(self) -> Shader:
+        """return the lighting shader used for mesh uploads"""
+        ...
+
+    def apply_orbit(self) -> None:
+        """push orbit state into the live camera"""
+        ...
+
+
+class SceneIoUi(Protocol):
+    """ui shell fields persisted in the scene document"""
+
+    side_panel_open: bool
+    meshes_panel_open: bool
+    height_layers_panel_open: bool
+    sculpt_panel_open: bool
+    outliner_open: bool
+    left_dock_width: float
+    right_dock_width: float
+    left_dock_tab: DockPanel
+    right_dock_tab: DockPanel
+    browser_directories: dict[FileBrowserPurpose, Path]
+
+
+class SceneIoHost(Protocol):
+    """host handed to save/load; Application satisfies this structurally"""
+
+    @property
+    def application(self) -> SceneIoApplication:
+        """session and application state"""
+        ...
+
+    @property
+    def scene(self) -> SceneIoScene:
+        """active 3D scene"""
+        ...
+
+    @property
+    def ui(self) -> SceneIoUi:
+        """UI shell state"""
+        ...
 
 
 def project_root_for_scene(scene_path: Path) -> Path:
@@ -111,7 +209,7 @@ def node_with_absolute_albedo(node: Node, root: Path) -> Node:
     )
 
 
-def build_document(context: CommandContext) -> SceneDocument:
+def build_document(context: SceneIoHost) -> SceneDocument:
     """snapshot the live session into a scene document"""
     target: Vector3 | None = context.scene.orbit.target
     if target is None:
@@ -197,7 +295,7 @@ def heightmap_caches_for_save(
     return caches
 
 
-def flush_paint_heightmaps(context: CommandContext) -> None:
+def flush_paint_heightmaps(context: SceneIoHost) -> None:
     """write dirty paint (f32) buffers to their .hraw cache paths"""
     asset: HeightmapAsset
     for asset in context.application.heightmap_catalog.entries.values():
@@ -213,7 +311,7 @@ def flush_paint_heightmaps(context: CommandContext) -> None:
         )
 
 
-def save_scene_to_path(context: CommandContext, scene_path: Path) -> None:
+def save_scene_to_path(context: SceneIoHost, scene_path: Path) -> None:
     """write the current session to a .scene file"""
     path: Path = scene_path.resolve()
     root: Path = project_root_for_scene(path)
@@ -278,7 +376,7 @@ def apply_mesh_fallbacks(node: Node, fallbacks: dict[str, MeshId]) -> Node:
     )
 
 
-def load_scene_from_path(context: CommandContext, scene_path: Path) -> list[str]:
+def load_scene_from_path(context: SceneIoHost, scene_path: Path) -> list[str]:
     """replace the live session from a .scene file; return warnings"""
     path: Path = scene_path.resolve()
     text: str = path.read_text(encoding="utf-8")

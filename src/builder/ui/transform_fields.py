@@ -13,8 +13,10 @@ from math import degrees, radians
 
 from pyray import Transform, Vector3, quaternion_from_axis_angle, vector3_scale
 
+from builder.commands.command_context import CommandContext
+from builder.commands.edit import ApplyTransformsEdit, cmd_apply_transforms
+from builder.commands.registry import run_command
 from builder.generators.regenerate import regenerate_splines_touching
-from builder.heightfield.heightmap_catalog import HeightmapCatalog
 from builder.scene.orientation import (
     quaternion_from_yaw_pitch_roll,
     yaw_pitch_roll_from_quaternion,
@@ -165,19 +167,19 @@ def edited_transform(
 
 
 def apply_transform_field(
+    context: CommandContext,
     scene: Scene,
     mode: GizmoMode,
     space: GizmoSpace,
     index: int,
     value: float,
-    *,
-    heightmap_catalog: HeightmapCatalog | None = None,
 ) -> None:
     """write one typed field to every selected group"""
+    updated: list[Node] = []
     touched: list[str] = []
     node: Node
     for node in selected_nodes(scene):
-        scene.set_node(
+        updated.append(
             replace(
                 node,
                 transform=edited_transform(
@@ -186,13 +188,22 @@ def apply_transform_field(
             )
         )
         touched.append(node.id)
+    if not updated:
+        return
+    run_command(
+        context,
+        cmd_apply_transforms,
+        ApplyTransformsEdit(tuple(updated)),
+    )
     regenerate_splines_touching(
-        scene, touched, heightmap_catalog=heightmap_catalog
+        scene,
+        touched,
+        heightmap_catalog=context.application.heightmap_catalog,
     )
 
 
 def format_transform_value(value: float) -> str:
-    """format a field value for display, matching the inspector"""
+    """format a field value for display, matching Properties fields"""
     return f"{value:.4g}"
 
 

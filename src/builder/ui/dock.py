@@ -44,7 +44,7 @@ class DockPanel(IntEnum):
 
     tools = 1
     outliner = 2
-    inspector = 3
+    properties = 3
     modifiers = 4
     meshes = 5
     height_layers = 6
@@ -62,14 +62,14 @@ class DockSide(IntEnum):
 class RightDockContent:
     """selection-driven right-dock tabs"""
 
-    show_inspector: bool
+    show_properties: bool
     show_modifiers: bool
 
 
 _dock_panel_labels: dict[DockPanel, str] = {
     DockPanel.tools: "Tools",
     DockPanel.outliner: "Outliner",
-    DockPanel.inspector: "Properties",
+    DockPanel.properties: "Properties",
     DockPanel.modifiers: "Modifiers",
     DockPanel.meshes: "Meshes",
     DockPanel.height_layers: "Layers",
@@ -116,8 +116,8 @@ def available_right_tabs(
 ) -> list[DockPanel]:
     """right-dock tabs present for open flags and selection content"""
     tabs: list[DockPanel] = []
-    if content.show_inspector:
-        tabs.append(DockPanel.inspector)
+    if content.show_properties:
+        tabs.append(DockPanel.properties)
     if content.show_modifiers:
         tabs.append(DockPanel.modifiers)
     if meshes_panel_open:

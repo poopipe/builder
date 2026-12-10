@@ -1,11 +1,11 @@
-"""file / session commands"""
+"""application / document commands — open, save, quit, and path apply helpers"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from builder.commands.command_context import CommandContext
-from builder.commands.commands_types import Command
+from builder.commands.commands_types import Command, CommandEntry, CommandItem
 from builder.heightfield.asc_height_decode import AscImportHints, asc_import_hints
 from builder.heightfield.fbx_export import export_heightfield_fbx
 from builder.heightfield.height_export import export_composited_height
@@ -559,4 +559,11 @@ cmd_open: Command[None] = Command("Open", open_scene)
 cmd_save: Command[None] = Command("Save", save_scene)
 cmd_save_as: Command[None] = Command("Save As", save_scene_as)
 cmd_about: Command[None] = Command("About", about)
-cmd_import_mesh: Command[None] = Command("Import mesh", import_mesh)
+
+application_commands: tuple[CommandItem, ...] = (
+    CommandEntry(cmd_open, None),
+    CommandEntry(cmd_save, None),
+    CommandEntry(cmd_save_as, None),
+    CommandEntry(cmd_quit, None),
+    CommandEntry(cmd_about, None),
+)

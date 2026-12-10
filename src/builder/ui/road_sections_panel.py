@@ -1,4 +1,4 @@
-"""inspector for road sections: import, selection, and polyline edits"""
+"""panel for road sections: import, selection, and polyline edits"""
 
 from __future__ import annotations
 
@@ -17,7 +17,14 @@ from pyray import (
     is_mouse_button_pressed,
 )
 
-from builder.commands.command_context import SceneContext
+from builder.commands.command_context import CommandContext
+from builder.commands.edit import (
+    AddNodesEdit,
+    SetSelectionEdit,
+    cmd_add_nodes,
+    cmd_set_selection,
+)
+from builder.commands.registry import run_command
 from builder.heightfield.heightmap_catalog import HeightmapCatalog
 from builder.heightfield.road_sections.edit import (
     bridge_endpoints,
@@ -59,7 +66,6 @@ from builder.heightfield.vector.coords import ordered_child_nodes
 from builder.scene.ids import new_node_id
 from builder.scene.scene import Scene
 from builder.scene.scene_types import Node, transform_at
-from builder.session_journal import SessionJournal
 from builder.ui.file_browser import (
     FileBrowserPurpose,
     make_road_shp_browser,
@@ -117,7 +123,7 @@ class RoadFloatRow:
 
 
 @dataclass
-class RoadSectionsInspectorLayout:
+class RoadSectionsPanelLayout:
     """buttons and optional float row from update"""
 
     buttons: list[Button] = field(default_factory=list)
@@ -178,13 +184,18 @@ def selected_usage_group_node(scene: Scene) -> Node | None:
 
 
 def replace_polyline_selection(
+    context: CommandContext,
     scene: Scene,
     ui: UiState,
     usage_node: Node,
     polyline_ids: list[str],
 ) -> None:
     """replace compact polyline selection within a usage group"""
-    scene.set_selection([usage_node.id])
+    run_command(
+        context,
+        cmd_set_selection,
+        SetSelectionEdit((usage_node.id,)),
+    )
     ui.road_polyline_usage_group_id = usage_node.id
     ui.road_polyline_ids = list(polyline_ids)
     ui.road_endpoints.clear()
@@ -193,15 +204,11 @@ def replace_polyline_selection(
 
 
 def apply_road_kit_choice(
+    context: CommandContext,
     scene: Scene,
     ui: UiState,
     usage_node_id: str,
     kit: str,
-    journal: SessionJournal | None,
-    *,
-    road_parts: RoadPartsCatalog | None = None,
-    scene_context: SceneContext | None = None,
-    heightmap_catalog: HeightmapCatalog | None = None,
 ) -> None:
     """set usage-group kit from list picker confirm; clears placements"""
     usage_node: Node | None = scene.nodes.get(usage_node_id)
@@ -209,6 +216,7 @@ def apply_road_kit_choice(
         ui.status = "Kit target missing"
         return
     apply_usage_group_edit(
+        context,
         scene,
         ui,
         usage_node,
@@ -217,11 +225,7 @@ def apply_road_kit_choice(
             kit=kit,
             placements=(),
         ),
-        journal,
         "kit",
-        road_parts=road_parts,
-        scene_context=scene_context,
-        heightmap_catalog=heightmap_catalog,
     )
 
 
@@ -268,15 +272,11 @@ def begin_move_usage_name(ui: UiState, source_usage_id: str) -> None:
 
 
 def apply_move_polylines_to_usage(
+    context: CommandContext,
     scene: Scene,
     ui: UiState,
     source_usage_id: str,
     dest_usage_name: str,
-    journal: SessionJournal | None,
-    *,
-    road_parts: RoadPartsCatalog | None = None,
-    scene_context: SceneContext | None = None,
-    heightmap_catalog: HeightmapCatalog | None = None,
 ) -> None:
     """move selected polylines into an existing or new sibling usage group"""
     try:
@@ -355,27 +355,32 @@ def apply_move_polylines_to_usage(
         if created
         else set_usage_group_on_node(dest_node, dest_group)
     )
-    scene.add_nodes([updated_source, updated_dest])
-    if road_parts is not None and scene_context is not None:
-        regenerate_road_piece_children(
-            scene,
-            updated_source.id,
-            road_parts,
-            has_mesh=scene_context.has_mesh,
-            register_mesh=scene_context.register_mesh,
-            shader=scene_context.mesh_shader(),
-            heightmap_catalog=heightmap_catalog,
-        )
-        regenerate_road_piece_children(
-            scene,
-            updated_dest.id,
-            road_parts,
-            has_mesh=scene_context.has_mesh,
-            register_mesh=scene_context.register_mesh,
-            shader=scene_context.mesh_shader(),
-            heightmap_catalog=heightmap_catalog,
-        )
-    if heightmap_catalog is not None and (
+    road_parts: RoadPartsCatalog = context.application.road_parts
+    heightmap_catalog: HeightmapCatalog = context.application.heightmap_catalog
+    run_command(
+        context,
+        cmd_add_nodes,
+        AddNodesEdit((updated_source, updated_dest)),
+    )
+    regenerate_road_piece_children(
+        scene,
+        updated_source.id,
+        road_parts,
+        has_mesh=context.scene.has_mesh,
+        register_mesh=context.scene.register_mesh,
+        shader=context.scene.mesh_shader(),
+        heightmap_catalog=heightmap_catalog,
+    )
+    regenerate_road_piece_children(
+        scene,
+        updated_dest.id,
+        road_parts,
+        has_mesh=context.scene.has_mesh,
+        register_mesh=context.scene.register_mesh,
+        shader=context.scene.mesh_shader(),
+        heightmap_catalog=heightmap_catalog,
+    )
+    if (
         source_group.ribbon_flatten
         or dest_group.ribbon_flatten
         or created
@@ -392,52 +397,44 @@ def apply_move_polylines_to_usage(
         )
     ui.road_move_name_source_id = None
     replace_polyline_selection(
+        context,
         scene,
         ui,
         updated_dest,
         polyline_ids,
     )
-    if journal is not None:
-        journal.record(
-            "move_polylines",
-            source_usage_id=source_usage_id,
-            dest_usage_id=updated_dest.id,
-            dest_usage=dest_name,
-            count=moved_count,
-        )
     ui.status = f"Moved {moved_count} line" + (
         "" if moved_count == 1 else "s"
     ) + f" → {dest_name}"
 
 
 def apply_usage_group_edit(
+    context: CommandContext,
     scene: Scene,
     ui: UiState,
     usage_node: Node,
     group: RoadUsageGroupRecipe,
-    journal: SessionJournal | None,
     action: str,
-    *,
-    road_parts: RoadPartsCatalog | None = None,
-    scene_context: SceneContext | None = None,
-    heightmap_catalog: HeightmapCatalog | None = None,
 ) -> None:
     """write a mutated usage group back into the scene"""
-    scene.add_nodes([set_usage_group_on_node(usage_node, group)])
-    if road_parts is not None and scene_context is not None:
-        regenerate_road_piece_children(
-            scene,
-            usage_node.id,
-            road_parts,
-            has_mesh=scene_context.has_mesh,
-            register_mesh=scene_context.register_mesh,
-            shader=scene_context.mesh_shader(),
-            heightmap_catalog=heightmap_catalog,
-        )
+    road_parts: RoadPartsCatalog = context.application.road_parts
+    heightmap_catalog: HeightmapCatalog = context.application.heightmap_catalog
+    run_command(
+        context,
+        cmd_add_nodes,
+        AddNodesEdit((set_usage_group_on_node(usage_node, group),)),
+    )
+    regenerate_road_piece_children(
+        scene,
+        usage_node.id,
+        road_parts,
+        has_mesh=context.scene.has_mesh,
+        register_mesh=context.scene.register_mesh,
+        shader=context.scene.mesh_shader(),
+        heightmap_catalog=heightmap_catalog,
+    )
     # skip full-layer ribbon rebuild on place/edit when flatten is off
-    if heightmap_catalog is not None and (
-        group.ribbon_flatten or action == "ribbon_flatten"
-    ):
+    if group.ribbon_flatten or action == "ribbon_flatten":
         from builder.heightfield.road_sections.rasterize import (
             regenerate_road_sections_touching,
         )
@@ -464,26 +461,22 @@ def apply_usage_group_edit(
                 for endpoint in ui.road_endpoints
                 if endpoint.polyline_id in known
             ]
-    if journal is not None:
-        journal.record(action, usage_group_id=usage_node.id)
     ui.status = f"Road {action.replace('_', ' ')}"
 
 
-def update_road_sections_inspector(
+def update_road_sections_panel(
+    context: CommandContext,
     scene: Scene,
     ui: UiState,
     area: Rectangle,
     layer_node: Node,
-    *,
-    journal: SessionJournal | None = None,
-    road_parts: RoadPartsCatalog | None = None,
-    scene_context: SceneContext | None = None,
-    heightmap_catalog: HeightmapCatalog | None = None,
-) -> RoadSectionsInspectorLayout:
+) -> RoadSectionsPanelLayout:
     """layout/input: import, selection tools, and polyline edit actions"""
-    layout: RoadSectionsInspectorLayout = RoadSectionsInspectorLayout()
+    layout: RoadSectionsPanelLayout = RoadSectionsPanelLayout()
     if layer_node.road_sections_layer is None:
         return layout
+    road_parts: RoadPartsCatalog = context.application.road_parts
+    heightmap_catalog: HeightmapCatalog = context.application.heightmap_catalog
     buttons: list[Button] = []
     x: float = area.x + ui_pad
     y: float = area.y + ui_pad + float(ui_font_size) + ui_button_gap
@@ -568,14 +561,11 @@ def update_road_sections_inspector(
                         ui.clear_focus()
                         if source_id is not None:
                             apply_move_polylines_to_usage(
+                                context,
                                 scene,
                                 ui,
                                 source_id,
                                 typed_name,
-                                journal,
-                                road_parts=road_parts,
-                                scene_context=scene_context,
-                                heightmap_catalog=heightmap_catalog,
                             )
                     else:
                         parsed: float | None = parse_road_float(ui.edit.text)
@@ -591,6 +581,7 @@ def update_road_sections_inspector(
         def select_all() -> None:
             ui.clear_focus()
             replace_polyline_selection(
+                context,
                 scene,
                 ui,
                 usage_node,
@@ -602,7 +593,9 @@ def update_road_sections_inspector(
             ids: list[str] = polyline_ids_shorter_than(
                 group, ui.road_select_shorter_than_m
             )
-            replace_polyline_selection(scene, ui, usage_node, ids)
+            replace_polyline_selection(
+                context, scene, ui, usage_node, ids
+            )
 
         buttons.append(
             Button(
@@ -665,15 +658,12 @@ def update_road_sections_inspector(
         if usage_node is None:
             return
         apply_usage_group_edit(
+            context,
             scene,
             ui,
             usage_node,
             updated,
-            journal,
             action,
-            road_parts=road_parts,
-            scene_context=scene_context,
-            heightmap_catalog=heightmap_catalog,
         )
 
     def delete_selected() -> None:
@@ -934,14 +924,11 @@ def update_road_sections_inspector(
             typed: str = ui.edit.text if ui.edit is not None else ""
             ui.clear_focus()
             apply_move_polylines_to_usage(
+                context,
                 scene,
                 ui,
                 source_id_confirm,
                 typed,
-                journal,
-                road_parts=road_parts,
-                scene_context=scene_context,
-                heightmap_catalog=heightmap_catalog,
             )
 
         if clicked and is_point_in_rect(mouse.x, mouse.y, move_name_rect):
@@ -1149,12 +1136,12 @@ def update_road_sections_inspector(
     return layout
 
 
-def draw_road_sections_inspector(
+def draw_road_sections_panel(
     font: Font,
     area: Rectangle,
     layer_node: Node,
     ui: UiState,
-    layout: RoadSectionsInspectorLayout,
+    layout: RoadSectionsPanelLayout,
 ) -> None:
     """draw road sections import, selection, and edit controls"""
     draw_rectangle_rec(area, ui_color_panel)

@@ -1,4 +1,4 @@
-"""inspector controls for a selected vector shape node"""
+"""panel controls for a selected vector shape node"""
 
 from __future__ import annotations
 
@@ -18,6 +18,20 @@ from pyray import (
     is_mouse_button_pressed,
 )
 
+from builder.commands.command_context import CommandContext
+from builder.commands.edit import (
+    AddNodesEdit,
+    MoveSiblingBeforeEdit,
+    RemoveNodesEdit,
+    SetNodeRecipe,
+    SetSelectionEdit,
+    cmd_add_nodes,
+    cmd_move_sibling_before,
+    cmd_remove_nodes,
+    cmd_set_node,
+    cmd_set_selection,
+)
+from builder.commands.registry import run_command
 from builder.heightfield.brushes.brush_types import BrushSpec
 from builder.heightfield.brushes.registry import vector_brush_specs
 from builder.heightfield.gpu.heightfield_gpu import HeightfieldGpuState
@@ -86,7 +100,7 @@ vector_shape_panel_id: str = "vector_shape"
 
 @dataclass(frozen=True)
 class ShapeFloatField:
-    """one float exposed in the shape inspector"""
+    """one float exposed in the shape panel"""
 
     key: str
     title: str
@@ -197,7 +211,7 @@ def shape_float_fields(
 
 
 def read_shape_float(recipe: VectorShapeRecipe, key: str) -> float | None:
-    """read one inspector float from the recipe"""
+    """read one panel float from the recipe"""
     if key == "offset":
         return float(recipe.offset.value)
     if key == "intensity":
@@ -244,6 +258,7 @@ def apply_shape_float(
     return None
 
 def commit_shape_recipe(
+    context: CommandContext,
     scene: Scene,
     catalog: HeightmapCatalog,
     shape_node: Node,
@@ -255,7 +270,7 @@ def commit_shape_recipe(
     """replace shape recipe and re-rasterize its vector layer"""
     prior = dirty_aabb_for_vector_nodes(scene.nodes, [shape_node.id])
     updated: Node = replace(shape_node, vector_shape=recipe)
-    scene.add_nodes([updated])
+    run_command(context, cmd_add_nodes, AddNodesEdit((updated,)))
     regenerate_vectors_touching(
         catalog,
         scene.nodes,
@@ -292,6 +307,7 @@ def vector_brush_kind_for_label(label: str) -> str | None:
 
 
 def apply_vector_brush_choice(
+    context: CommandContext,
     scene: Scene,
     catalog: HeightmapCatalog,
     ui: UiState,
@@ -314,6 +330,7 @@ def apply_vector_brush_choice(
         ui.status = f"Brush: {chosen_label}"
         return
     commit_shape_recipe(
+        context,
         scene,
         catalog,
         shape_node,
@@ -335,7 +352,8 @@ def neighbor_float_key(
     return keys[(index + delta) % len(keys)]
 
 
-def update_vector_shape_inspector(
+def update_vector_shape_panel(
+    context: CommandContext,
     scene: Scene,
     catalog: HeightmapCatalog,
     ui: UiState,
@@ -344,7 +362,7 @@ def update_vector_shape_inspector(
     *,
     heightfield_gpu: HeightfieldGpuState | None = None,
 ) -> tuple[list[Button], list[VectorShapeFloatRow]]:
-    """layout/input for vector shape inspector"""
+    """layout/input for vector shape panel"""
     recipe: VectorShapeRecipe | None = shape_node.vector_shape
     if recipe is None:
         return ([], [])
@@ -377,6 +395,7 @@ def update_vector_shape_inspector(
                         )
                         if updated_recipe is not None:
                             commit_shape_recipe(
+                                context,
                                 scene,
                                 catalog,
                                 shape_node,
@@ -439,6 +458,7 @@ def update_vector_shape_inspector(
     def set_apply() -> None:
         ui.clear_focus()
         commit_shape_recipe(
+            context,
             scene,
             catalog,
             shape_node,
@@ -472,6 +492,7 @@ def update_vector_shape_inspector(
     def toggle_enabled() -> None:
         ui.clear_focus()
         commit_shape_recipe(
+            context,
             scene,
             catalog,
             shape_node,
@@ -497,8 +518,10 @@ def update_vector_shape_inspector(
         if clones is None or not clones:
             return
         new_root_id: str = clones[0].id
-        scene.add_nodes(clones)
-        scene.set_selection([new_root_id])
+        run_command(context, cmd_add_nodes, AddNodesEdit(tuple(clones)))
+        run_command(
+            context, cmd_set_selection, SetSelectionEdit((new_root_id,))
+        )
         regenerate_vectors_touching(
             catalog,
             scene.nodes,
@@ -533,11 +556,25 @@ def update_vector_shape_inspector(
             live: Node | None = scene.nodes.get(shape_node.id)
             if live is None or live.vector_shape is None:
                 return
-            scene.set_node(replace(live, vector_shape=new_recipe))
+            run_command(
+                context,
+                cmd_set_node,
+                SetNodeRecipe(replace(live, vector_shape=new_recipe)),
+            )
             if remove_ids:
-                scene.remove_nodes(remove_ids)
-            scene.add_nodes(add_nodes)
-            scene.set_selection([shape_node.id])
+                run_command(
+                    context,
+                    cmd_remove_nodes,
+                    RemoveNodesEdit(tuple(remove_ids)),
+                )
+            run_command(
+                context, cmd_add_nodes, AddNodesEdit(tuple(add_nodes))
+            )
+            run_command(
+                context,
+                cmd_set_selection,
+                SetSelectionEdit((shape_node.id,)),
+            )
             regenerate_vectors_touching(
                 catalog,
                 scene.nodes,
@@ -581,8 +618,12 @@ def update_vector_shape_inspector(
             ui.clear_focus()
             if shape_index <= 0:
                 return
-            if not scene.reorder_sibling(shape_node.id, -1):
-                return
+            before_id: str = shape_siblings[shape_index - 1]
+            run_command(
+                context,
+                cmd_move_sibling_before,
+                MoveSiblingBeforeEdit(shape_node.id, before_id),
+            )
             regenerate_vector_layer_full(
                 catalog,
                 scene.nodes,
@@ -596,8 +637,16 @@ def update_vector_shape_inspector(
             ui.clear_focus()
             if shape_index < 0 or shape_index >= len(shape_siblings) - 1:
                 return
-            if not scene.reorder_sibling(shape_node.id, 1):
-                return
+            after_next: str | None
+            if shape_index + 2 < len(shape_siblings):
+                after_next = shape_siblings[shape_index + 2]
+            else:
+                after_next = None
+            run_command(
+                context,
+                cmd_move_sibling_before,
+                MoveSiblingBeforeEdit(shape_node.id, after_next),
+            )
             regenerate_vector_layer_full(
                 catalog,
                 scene.nodes,
@@ -671,19 +720,23 @@ def update_vector_shape_inspector(
                 return
             prior = dirty_aabb_for_vector_nodes(scene.nodes, [point_id])
             translation: Vector3 = live_point.transform.translation
-            scene.set_node(
-                replace(
-                    live_point,
-                    transform=Transform(
-                        Vector3(
-                            float(translation.x),
-                            float(new_y),
-                            float(translation.z),
+            run_command(
+                context,
+                cmd_set_node,
+                SetNodeRecipe(
+                    replace(
+                        live_point,
+                        transform=Transform(
+                            Vector3(
+                                float(translation.x),
+                                float(new_y),
+                                float(translation.z),
+                            ),
+                            live_point.transform.rotation,
+                            live_point.transform.scale,
                         ),
-                        live_point.transform.rotation,
-                        live_point.transform.scale,
-                    ),
-                )
+                    )
+                ),
             )
             regenerate_vectors_touching(
                 catalog,
@@ -794,16 +847,20 @@ def update_vector_shape_inspector(
                 else default_path_point_recipe()
             )
             clamped: float = max(0.05, float(new_scale))
-            scene.set_node(
-                replace(
-                    live_point,
-                    path_point=replace(
-                        recipe,
-                        width_scale=replace(
-                            recipe.width_scale, value=clamped
+            run_command(
+                context,
+                cmd_set_node,
+                SetNodeRecipe(
+                    replace(
+                        live_point,
+                        path_point=replace(
+                            recipe,
+                            width_scale=replace(
+                                recipe.width_scale, value=clamped
+                            ),
                         ),
-                    ),
-                )
+                    )
+                ),
             )
             regenerate_vectors_touching(
                 catalog,
@@ -913,6 +970,7 @@ def update_vector_shape_inspector(
             if updated is None:
                 return
             commit_shape_recipe(
+                context,
                 scene,
                 catalog,
                 current,
@@ -937,6 +995,7 @@ def update_vector_shape_inspector(
             if updated is None:
                 return
             commit_shape_recipe(
+                context,
                 scene,
                 catalog,
                 current,
@@ -979,6 +1038,7 @@ def update_vector_shape_inspector(
                             p, closed=replace(p.closed, value=not p.closed.value)
                         )
                         commit_shape_recipe(
+                            context,
                             scene,
                             catalog,
                             current,
@@ -1012,7 +1072,9 @@ def update_vector_shape_inspector(
                 created: list[Node] = append_polyline_point(
                     scene.nodes, shape_node.id
                 )
-                scene.add_nodes(created)
+                run_command(
+                    context, cmd_add_nodes, AddNodesEdit(tuple(created))
+                )
                 point_id: str = created[0].id
                 created_node: Node
                 for created_node in created:
@@ -1027,7 +1089,11 @@ def update_vector_shape_inspector(
                     defer_gpu=False,
                     heightfield_gpu=heightfield_gpu,
                 )
-                scene.set_selection([point_id])
+                run_command(
+                    context,
+                    cmd_set_selection,
+                    SetSelectionEdit((point_id,)),
+                )
                 ui.status = "Added point"
 
             buttons.append(
@@ -1053,7 +1119,7 @@ def update_vector_shape_inspector(
     return buttons, float_rows
 
 
-def draw_vector_shape_inspector(
+def draw_vector_shape_panel(
     font: Font,
     area: Rectangle,
     ui: UiState,
@@ -1061,7 +1127,7 @@ def draw_vector_shape_inspector(
     buttons: list[Button],
     float_rows: list[VectorShapeFloatRow],
 ) -> None:
-    """draw vector shape inspector chrome, floats, and buttons"""
+    """draw vector shape panel chrome, floats, and buttons"""
     recipe: VectorShapeRecipe | None = shape_node.vector_shape
     title: str = "Vector Shape"
     if recipe is not None:

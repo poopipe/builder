@@ -73,7 +73,7 @@ from builder.meshes.mesh_catalog import MeshAsset, MeshAssetKind
 from builder.path.path_types import PathPointRecipe
 from builder.scene.scene_types import MeshId, Node, NodeRole
 
-scene_format_version: int = 41
+scene_format_version: int = 42
 scene_file_suffix: str = ".scene"
 
 

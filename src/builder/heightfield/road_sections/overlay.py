@@ -55,7 +55,6 @@ from builder.heightfield.vector.work_plane_point import draw_work_plane_point
 from builder.scene.scene_types import Node
 from builder.scene.transforms import world_matrix
 from builder.scene.visibility import node_effectively_visible
-from builder.ui.color_palette import palette_color
 from builder.view.line_shader import (
     LineBatch,
     LineHeightDrape,
@@ -559,6 +558,7 @@ def draw_road_sections_overlays(
     selected_polyline_ids: Sequence[str] = (),
     selected_endpoints: Sequence[RoadEndpointRef] = (),
     *,
+    node_colors: dict[str, Color | None],
     camera: Camera3D | None = None,
     viewport_height_px: float = 1.0,
     road_parts: RoadPartsCatalog | None = None,
@@ -666,7 +666,7 @@ def draw_road_sections_overlays(
                         omit_polyline_ids=live_poly_set,
                         gpu_drape=use_gpu_drape,
                         below_layer_index=sections_index,
-                        line_color=palette_color(usage_shadow.color_index),
+                        line_color=node_colors.get(usage_shadow.id),
                     )
         shp: Node
         for shp in ordered_child_nodes(nodes, layer.id):
@@ -687,7 +687,7 @@ def draw_road_sections_overlays(
                     overlay_line_pixels,
                     selected_polyline_ids=selected_poly_set,
                     omit_polyline_ids=live_poly_set,
-                    line_color=palette_color(usage.color_index),
+                    line_color=node_colors.get(usage.id),
                 )
         sync_split_line_mesh_cache(
             line_mesh_cache, cache_key, shadow_batch, flat_batch

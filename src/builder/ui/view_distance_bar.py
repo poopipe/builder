@@ -39,7 +39,7 @@ from builder.ui.widgets import (
     update_buttons,
 )
 from builder.view.orbit_move import clamp_view_distance, nudged_view_distance
-from builder.view.viewport import OrbitState
+from builder.view.orbit_state import OrbitState
 
 view_panel: str = "view"
 view_field_key: str = "distance"

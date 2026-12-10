@@ -39,7 +39,7 @@ from builder.ui.widgets import (
     update_buttons,
 )
 from builder.view.orbit_move import clamp_move_speed, nudged_move_speed
-from builder.view.viewport import OrbitState
+from builder.view.orbit_state import OrbitState
 
 move_panel: str = "move"
 move_field_key: str = "speed"

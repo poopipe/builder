@@ -96,7 +96,6 @@ from builder.heightfield.vector.stamp import texel_range_to_world_aabb
 from builder.scene.scene import Scene
 from builder.scene.scene_types import Node
 from builder.scene.visibility import node_effectively_visible
-from builder.ui.color_palette import palette_color
 from builder.view.draw_cache import DrawCache, fill_world_matrix, sync_draw_cache
 from builder.view.lighting import Lighting, set_vec3
 from builder.view.line_shader import LineHeightDrape
@@ -953,6 +952,7 @@ def draw_heightfields(
     lighting: Lighting,
     view_pos: Vector3,
     *,
+    node_colors: dict[str, Color | None],
     wireframe: bool = False,
     show_sea: bool = True,
 ) -> None:
@@ -982,7 +982,7 @@ def draw_heightfields(
             entry,
             group_world,
             view_pos,
-            albedo_tint=palette_color(node.color_index),
+            albedo_tint=node_colors.get(node_id),
         )
         if show_sea:
             sea_pass.append((entry, heightfield, group_world))
